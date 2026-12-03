@@ -75,6 +75,8 @@ function doGet(e) {
     if (ucb) return ContentService.createTextOutput(ucb + '(' + uout + ')').setMimeType(ContentService.MimeType.JAVASCRIPT);
     return ContentService.createTextOutput(uout).setMimeType(ContentService.MimeType.JSON);
   }
+  // ✅ 「오늘 정할 것」 판(decide-1125.vercel.app) 해결 완료 체크 — 미주·은우가 다른 기기에서도 같은 체크를 본다 (2026-11-26 1창 · decide.gs)
+  if (page === 'decidelist' || page === 'decideset') return decideWeb_(e);
   // ★베스트 — 사례집이 JSONP 로 읽고 쓴다 (2026-09-21). 기기가 달라도 같은 별을 본다.
   if (page === 'bestlist' || page === 'bestset' || page === 'bestmerge') {
     var r;
@@ -367,6 +369,130 @@ var UX_CASES_CLIENT_JS_ = [
   'render();renderTodos();renderDesigns();'
 ].join('\n');
 
+// ===== 자비스봇 대신 받기 (11/20 3창 T373 · 은우 「자비스방에서 되게 · 모바일로도」) =====
+// 왜: 자비스봇 단추(디자인 사례·해외 상품 채택)는 PC 의 자비스 수신기가 받는다. PC 가 꺼져 있을 때 누른 단추는 PC 를 켜도 안 들어왔다
+//   (11/19·11/20 아침 실측: 글은 하루 남아 있다가 들어오는데 단추 누름은 사라짐 · PC 켜진 뒤 폰으로 누른 건 10:10 바로 들어옴).
+//   11/5 전엔 은우봇을 여기(1분 트리거)가 받아서 폰으로 언제나 됐다. 그래서 PC 가 4분 넘게 소식이 없으면 여기서 자비스봇을 대신 받는다.
+//   ⚠️ 1분마다 getUpdates 로는 단추를 못 받는다(11/20 10:27 시험: 아무도 듣고 있지 않을 때 누른 단추는 텔레가 버림 · 글은 남음)
+//   → PC 가 꺼지면 텔레에 「바로 여기로 보내」(웹훅 = 이 웹앱 주소 ?jwh=열쇠)를 걸고, PC 가 켜지면(jarvis_beat) 웹훅을 푼다.
+//   웹훅 답은 HtmlService 로(ContentService 는 302 라 텔레가 실패로 보고 같은 걸 계속 다시 보냄 · 11/20 실측 302 vs 200).
+//   단추(dzc·uxc·ux·cxa·work·memo·pzc)는 바로 처리(cx_callback 과 같은 길) · 나머지(글·사진·질문 단추)는 개인성과시트 숨은 탭
+//   「자비스_밀린것」에 쌓아 두고 PC 수신기가 켜지면 가져가 처리(jarvis_fb_pull → 처리 → jarvis_fb_ack).
+//   PC 수신기는 1분마다 jarvis_beat 를 보낸다(JARVIS_BEAT). 끄기 = 스크립트 속성 JARVIS_FB_OFF 에 아무 값(웹훅이 걸려 있으면 PC 를 켜면 풀림).
+var JARVIS_EXEC_URL = 'https://script.google.com/macros/s/AKfycby_4WNcHLvcgCUIb3qhRi-h9_qApHSLXwCQa3_Qmw4xDNbdaZvPVeshmlGPg661KMRG/exec';
+var JARVIS_FB_TAB = '자비스_밀린것';
+var JARVIS_FB_STALE_MS = 4 * 60 * 1000;
+var JARVIS_FB_BTN = /^(dzc|uxc|ux|cxa|work|memo|pzc):/;
+function _jarvisFbStat_(k, data) {
+  var p = PropertiesService.getScriptProperties(), s = {};
+  try { s = JSON.parse(p.getProperty('JARVIS_FB_STAT') || '{}'); } catch (e) {}
+  s[k] = (s[k] || 0) + 1; s.last = Utilities.formatDate(new Date(), 'Asia/Seoul', 'MM-dd HH:mm');
+  if (data) { s.recent = (s.recent || []).concat([s.last + ' ' + String(data).slice(0, 40)]).slice(-10); }
+  p.setProperty('JARVIS_FB_STAT', JSON.stringify(s));
+}
+function _jarvisWhKey_() { // 웹훅 주소에 붙이는 열쇠(자비스 토큰에서 만듦 · 토큰 자체는 주소에 안 넣음)
+  var t = _jarvisToken(); if (!t) return '';
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, t + '|jwh', Utilities.Charset.UTF_8)
+    .map(function(b) { return ('0' + (b & 0xff).toString(16)).slice(-2); }).join('').slice(0, 24);
+}
+var JARVIS_FB_AU = ['message', 'edited_message', 'callback_query']; // PC 수신기와 같은 종류(다르면 받는 종류가 바뀜)
+function jarvisFallbackPoll_() { // 1분 트리거에서: PC 가 4분 넘게 조용하면 남은 것 한 번 받고 → 웹훅 걸기
+  var props = PropertiesService.getScriptProperties();
+  var jt = _jarvisToken(); if (!jt || props.getProperty('JARVIS_FB_OFF')) return;
+  if (Date.now() - parseInt(props.getProperty('JARVIS_BEAT') || '0') < JARVIS_FB_STALE_MS) return; // PC 수신기가 살아 있음 → 그쪽이 받음
+  if (props.getProperty('JARVIS_WH_ON') === '1') { // 이미 웹훅으로 받는 중 — 10분마다 진짜 걸려 있는지만 확인(PC 가 풀고 바로 꺼졌을 때 대비)
+    if (Date.now() - parseInt(props.getProperty('JARVIS_WH_CHK') || '0') < 10 * 60 * 1000) return;
+    props.setProperty('JARVIS_WH_CHK', String(Date.now()));
+    var ij = {}; try { ij = JSON.parse(UrlFetchApp.fetch('https://api.telegram.org/bot' + jt + '/getWebhookInfo', { muteHttpExceptions: true }).getContentText()); } catch (e) {}
+    if (!ij.ok) return;
+    if (ij.result && ij.result.url) { if (ij.result.last_error_message) props.setProperty('JARVIS_WH_ERR', Utilities.formatDate(new Date(), 'Asia/Seoul', 'MM-dd HH:mm') + ' ' + String(ij.result.last_error_message).slice(0, 120)); return; }
+    props.setProperty('JARVIS_WH_ON', '0'); // 걸려 있다고 알았는데 풀려 있음 → 아래에서 다시 걺
+  }
+  var off = parseInt(props.getProperty('JARVIS_FB_OFFSET') || '0');
+  var base = 'https://api.telegram.org/bot' + jt + '/getUpdates?timeout=0&allowed_updates=' + encodeURIComponent(JSON.stringify(JARVIS_FB_AU));
+  var res = UrlFetchApp.fetch(base + '&limit=100' + (off ? '&offset=' + (off + 1) : ''), { muteHttpExceptions: true });
+  if (res.getResponseCode() !== 200) return; // 409 = PC 수신기가 막 켜져 받는 중(또는 웹훅이 이미 걸림) → 손대지 않음
+  var data = JSON.parse(res.getContentText());
+  if (data.ok && data.result && data.result.length) {
+    off = Math.max(off, jarvisFbTake_(data.result));
+    props.setProperty('JARVIS_FB_OFFSET', String(off));
+    UrlFetchApp.fetch(base + '&limit=1&offset=' + (off + 1), { muteHttpExceptions: true }); // 받은 것 확정(그때 새로 온 것은 웹훅으로 옴)
+  }
+  var wr = UrlFetchApp.fetch('https://api.telegram.org/bot' + jt + '/setWebhook', { method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    payload: JSON.stringify({ url: JARVIS_EXEC_URL + '?jwh=' + _jarvisWhKey_(), allowed_updates: JARVIS_FB_AU, max_connections: 1 }) });
+  var wj = {}; try { wj = JSON.parse(wr.getContentText()); } catch (e) {}
+  if (wj.ok) { props.setProperty('JARVIS_WH_ON', '1'); _jarvisFbStat_('whOn'); } else _jarvisFbStat_('whOnErr', wj.description || wr.getResponseCode());
+}
+function jarvisWhDoPost_(e) { // 텔레 웹훅 → 여기(PC 꺼져 있을 때만 걸림). 답은 늘 200(HtmlService) — 아니면 텔레가 같은 걸 계속 다시 보냄
+  var out = HtmlService.createHtmlOutput('ok');
+  if (String(e.parameter.jwh) !== _jarvisWhKey_()) return out; // 열쇠 틀림 → 무시
+  var u = null; try { u = JSON.parse(e.postData.contents); } catch (x) {}
+  if (!u || !u.update_id) return out;
+  var lock = LockService.getScriptLock(), got = lock.tryLock(25000);
+  try {
+    var props = PropertiesService.getScriptProperties();
+    if (u.update_id <= parseInt(props.getProperty('JARVIS_WH_LAST') || '0')) return out; // 텔레가 다시 보낸 것
+    props.setProperty('JARVIS_WH_LAST', String(u.update_id));
+    jarvisFbTake_([u]);
+  } catch (x) { Logger.log('[자비스 웹훅] ' + x); _jarvisFbStat_('whErr', String(x)); }
+  finally { if (got) lock.releaseLock(); }
+  return out;
+}
+function jarvisFbTake_(list) { // 받은 것들: 은우의 채택 등 단추는 바로 처리, 나머지는 밀린 탭에 · 돌려주는 것 = 가장 큰 번호
+  var props = PropertiesService.getScriptProperties(), rows = [], top = 0;
+  for (var i = 0; i < list.length; i++) {
+    var u = list[i], cq = u.callback_query, done = false;
+    if (cq && JARVIS_FB_BTN.test(String(cq.data || '')) && cq.message && cq.message.chat
+        && String(cq.message.chat.id) === String(EUNWOO_CHAT_ID) && String(cq.from && cq.from.id) === String(EUNWOO_CHAT_ID)) {
+      __VIA_JARVIS = true;
+      try { handleCallbackQuery(cq); done = true; _jarvisFbStat_('btn', cq.data); }
+      catch (eB) { _jarvisFbStat_('btnErr', cq.data); } // 못 하면 밀린 것으로 → PC 가 켜지면 cx_callback 으로 한 번 더
+      finally { __VIA_JARVIS = false; }
+    }
+    if (!done) rows.push([u.update_id, Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyy-MM-dd HH:mm:ss'), cq ? '단추' : (u.edited_message ? '고친 글' : '글'), JSON.stringify(u)]);
+    top = Math.max(top, u.update_id);
+  }
+  if (rows.length) {
+    var ss = SpreadsheetApp.openById(PERSONAL_METRICS_SHEET_ID), sh = ss.getSheetByName(JARVIS_FB_TAB);
+    if (!sh) { sh = ss.insertSheet(JARVIS_FB_TAB); sh.appendRow(['update_id', '받은 시각', '종류', 'json']); try { sh.hideSheet(); } catch (eH) {} }
+    sh.getRange(sh.getLastRow() + 1, 1, rows.length, 4).setValues(rows); SpreadsheetApp.flush();
+    props.setProperty('JARVIS_FB_QN', String(Math.max(0, sh.getLastRow() - 1)));
+  }
+  return top;
+}
+function jarvisFbBeat_() { // PC 수신기 → 「살아 있음」 · 웹훅이 걸려 있으면 풂(PC 가 다시 받음) · 돌려주는 것 = 밀린 것 수 · 여기서 대신 처리한 단추 수
+  var props = PropertiesService.getScriptProperties();
+  props.setProperty('JARVIS_BEAT', String(Date.now()));
+  var whOff = false;
+  if (props.getProperty('JARVIS_WH_ON') === '1') {
+    var r = UrlFetchApp.fetch('https://api.telegram.org/bot' + _jarvisToken() + '/deleteWebhook', { method: 'post', contentType: 'application/json', payload: JSON.stringify({ drop_pending_updates: false }), muteHttpExceptions: true });
+    var j = {}; try { j = JSON.parse(r.getContentText()); } catch (e) {}
+    if (j.ok) { props.setProperty('JARVIS_WH_ON', '0'); whOff = true; _jarvisFbStat_('whOff'); }
+  }
+  var stat = {}; try { stat = JSON.parse(props.getProperty('JARVIS_FB_STAT') || '{}'); } catch (e) {}
+  return { ok: true, queued: parseInt(props.getProperty('JARVIS_FB_QN') || '0'), stat: stat, whOff: whOff, whErr: props.getProperty('JARVIS_WH_ERR') || '' };
+}
+function jarvisFbPull_() { // 밀린 것(오래된 것부터 300개) — 지우지는 않음(PC 가 다 처리하고 ack 해야 지움)
+  var sh = SpreadsheetApp.openById(PERSONAL_METRICS_SHEET_ID).getSheetByName(JARVIS_FB_TAB);
+  if (!sh || sh.getLastRow() < 2) return { ok: true, items: [] };
+  var n = Math.min(300, sh.getLastRow() - 1), v = sh.getRange(2, 1, n, 4).getValues(), items = [];
+  for (var i = 0; i < v.length; i++) { try { items.push(JSON.parse(v[i][3])); } catch (e) {} }
+  return { ok: true, items: items };
+}
+function jarvisFbAck_(upto) { // update_id 가 upto 이하인 줄 지움(쌓을 때 순서대로라 맨 위부터 이어져 있음)
+  var lock = LockService.getScriptLock(); if (!lock.tryLock(20000)) return { ok: false, error: 'lock' };
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var sh = SpreadsheetApp.openById(PERSONAL_METRICS_SHEET_ID).getSheetByName(JARVIS_FB_TAB);
+    if (!sh || sh.getLastRow() < 2) { props.setProperty('JARVIS_FB_QN', '0'); return { ok: true, left: 0 }; }
+    var ids = sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues(), k = 0;
+    while (k < ids.length && Number(ids[k][0]) <= upto) k++;
+    if (k) sh.deleteRows(2, k);
+    var left = Math.max(0, sh.getLastRow() - 1); props.setProperty('JARVIS_FB_QN', String(left));
+    return { ok: true, removed: k, left: left };
+  } finally { lock.releaseLock(); }
+}
+
 // ===== Telegram Polling (1분 트리거로 호출) =====
 function pollTelegramUpdates() {
   var token = _botToken();
@@ -376,6 +502,7 @@ function pollTelegramUpdates() {
   if (!lock.tryLock(2000)) return;
   try {
     var props = PropertiesService.getScriptProperties();
+    try { jarvisFallbackPoll_(); } catch (eFb) { Logger.log('[자비스 대신 받기] ' + eFb); } // 11/20 T373 · PC 꺼져 있을 때만 일함
     var lastId = parseInt(props.getProperty('TG_LAST_UPDATE_ID') || '0');
     var url = 'https://api.telegram.org/bot' + token + '/getUpdates?timeout=0&limit=100&offset=' + (lastId + 1);
     var res = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
@@ -411,8 +538,15 @@ function setupPollingTrigger() {
 }
 
 function doPost(e) {
+  if (e && e.parameter && e.parameter.jwh) return jarvisWhDoPost_(e); // 11/20 T373 PC 꺼져 있을 때 텔레 웹훅(자비스봇)
   try {
     var contents = JSON.parse(e.postData.contents);
+    if (/^jarvis_(beat|fb_pull|fb_ack)$/.test(String(contents.action || ''))) { // 11/20 T373 자비스봇 대신 받기 — 시트 열기 전에(1분마다 오니 빠르게)
+      if (!_jarvisSigOk_(contents.sig)) return jsonOut({ ok: false, error: 'sig' });
+      if (contents.action === 'jarvis_beat') return jsonOut(jarvisFbBeat_());
+      if (contents.action === 'jarvis_fb_pull') return jsonOut(jarvisFbPull_());
+      return jsonOut(jarvisFbAck_(Number(contents.upto) || 0));
+    }
     var ss = SpreadsheetApp.openById(SHEET_ID);
     var action = contents.action;
     if (action === 'add_meeting') {
@@ -789,7 +923,15 @@ function doPost(e) {
       return jsonOut({ ok: true });
     }
     if (action === 'send_next_design_case') { // 디자인 사례집 — 다음 미발송 1개 개인DM 발송 (report.js 데일리가 호출)
-      return jsonOut(sendNextDesignCase_());
+      // T294: 9시 triggerDailyReport 가 먼저 해외 상품 카드를 보냄 — 여기는 그게 못 돌았을 때 받침(보낸 줄은 sent 칸이 차 있어 두 번 안 감)
+      var _pc = null; try { _pc = sendProdCards_({}); } catch (ePc) { _pc = { ok: false, error: String(ePc).slice(0, 200) }; }
+      var _dzr = sendNextDesignCase_(); if (_dzr && typeof _dzr === 'object') _dzr.prod = _pc;
+      return jsonOut(_dzr);
+    }
+    if (action === 'send_prod_cards') { // T294 시험용 미리 보기만(보내기·시트 쓰기 없음) · tab = cards | cards_test · pick = 단추 처리 시험(키가 _ 로 시작할 때만)
+      var _pv = sendProdCards_({ dry: true, tab: contents.tab });
+      if (contents.pick && String(contents.pick).charAt(0) === '_') _pv.pick = prodCardPick_(contents.pick, contents.yn === 'p' ? 'p' : 'a');
+      return jsonOut(_pv);
     }
     if (action === 'design_ig_test') { // 디자인 카드 인스타 찾기 시험(10/21) — 사이트 목록만 받아 결과를 돌려줌 · 시트 쓰기·발송 없음
       _designIgDeadline = Date.now() + 240000;
@@ -1715,13 +1857,21 @@ function handleCallbackQuery(query) {
     var ur = setUXCaseStatus(udate, uact === 'add' ? '채택' : '패스');
     if (ur && ur.ok) {
       label = uact === 'add' ? '케이스북+콕핏 ✓' : '패스 ✕';
-      sendTGMessage(chatId, uact === 'add' ? '✓ 케이스북 채택 + 콕핏 나중에로 보냄' : '✕ 패스');
+      // 12/2 1창 T513(은우 「텔레는 꼭 내가 봐야 할 것만」 · 3일 26통): 확인 글 안 보냄 — 카드 단추가 label 로 바뀌는 것으로 충분 · 실패 글은 그대로
     } else { label = '처리 실패'; sendTGMessage(chatId, '⚠️ UX 큐레이션 실패: ' + ((ur && ur.error) || '')); }
   } else if (parts[0] === 'dzc') {
     // 디자인 사례 개인DM 버튼: add=채택(케이스북 표시만) / pass=패스. 콕핏 안 들어감.
     var dr = setDesignCaseStatus_(parts[2], parts[1] === 'add' ? '채택' : '패스');
     label = parts[1] === 'add' ? '채택 ⭐' : '패스 ✕';
-    sendTGMessage(chatId, (parts[1] === 'add' ? '⭐ 채택 — 케이스북에 표시됨' : '✕ 패스') + (dr && dr.title ? '\n· ' + dr.title : ''));
+    // 12/2 1창 T513: 「⭐ 채택 — 케이스북에 표시됨」 확인 글 안 보냄(카드 단추가 label 로 바뀜) · dr 은 시트 기록용으로 그대로
+    if (!dr || !dr.ok) sendTGMessage(chatId, '⚠️ 디자인 사례 처리 실패 — ' + ((dr && dr.error) || parts[2]));   // 누른 순간 뜨는 작은 알림(answerCallbackQuery = label)은 그대로
+  } else if (parts[0] === 'pzc') {
+    // T294 해외 상품 카드(구글 9시 sendProdCards_) ⭐채택·✕패스 — PC 수신기 pc: 와 같게: 케이스북 키 「🛒상품|키」·링크 칸 = 채택|패스 · 단추를 「✅ ⭐ 채택함」으로
+    //   저장 실패면 던짐 → 자비스 수신기(cx_callback)가 「처리가 안 됐어요 — 다시 눌러 주세요」 알림을 띄움
+    var pp = prodCardPick_(parts.slice(2).join(':'), parts[1]);
+    if (!pp.ok) throw new Error('상품 카드 저장 실패 ' + parts.slice(2).join(':'));
+    label = (parts[1] === 'a' ? '⭐ 채택' : '✕ 패스') + ' — 케이스북에 저장했어요';
+    tgEditMarkup_(chatId, query.message.message_id, { inline_keyboard: [[{ text: parts[1] === 'a' ? '✅ ⭐ 채택함' : '✅ ✕ 패스함', callback_data: 'done' }]] });
   } else {
     return;
   }
@@ -3193,6 +3343,76 @@ function appliedSetWeb_(key, on, url) {
   return { ok: true, n: Math.max(0, sh.getLastRow() - 1) };
 }
 
+// ===== 🛒 해외 상품 카드 9시 보내기 (T294 · 11/9 1창 부탁 · 은우 3창 「자비스봇」·「시험 통과하면 배포까지」) =====
+// 왜 구글에서: 평일 10일 중 08:20 에 PC 가 켜져 있던 날 1일(1창 실측) → PC 는 전날 16:00 에 모아 cards 탭 send(보낼 날)를 채우고, 9시엔 여기서 보냄
+// 대상 = send ≤ 오늘(한국) 이고 sent 빈 줄 · 키가 _ 로 시작하면 시험 줄이라 진짜로는 안 보냄 · 한 번에 6장까지 · 칸은 머리 줄 이름으로 찾음(key·name·what·country·found·kr·make·links·send·sent)
+// 글 = PC prod_daily.js 카드와 같은 모양 · 단추 pzc:a|p:<키> → 자비스 수신기(jarvis.js)가 cx_callback 으로 넘김 → handleCallbackQuery 의 pzc → prodCardPick_
+var PROD_CARDS_SHEET_ID = '1pohFUHM9YXQZrzZa_N5xdNHmBNLKYfkg3TLRHJ_hczc';
+function htmlEsc_(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+function prodCardText_(o, today) {
+  var found = String(o.found || ''), m = found.match(/\((\d{4}-\d\d-\d\d)~\)/), head = found;
+  if (/광고/.test(found) && m) head = '광고 ' + (Math.round((new Date(today + 'T00:00:00+09:00').getTime() - new Date(m[1] + 'T00:00:00+09:00').getTime()) / 864e5) + 1) + '일째';
+  var kr = {}; try { kr = JSON.parse(String(o.kr || '{}')) || {}; } catch (e) {}
+  var links = []; try { links = JSON.parse(String(o.links || '[]')) || []; } catch (e) {}
+  var url = links.length && links[0] ? String(links[0].u || '') : '';
+  return [
+    '🛒 ' + htmlEsc_(o.name) + ' · ' + htmlEsc_(o.country) + (head ? ' · ' + htmlEsc_(head) : ''),
+    o.what ? htmlEsc_(o.what) : '',
+    o.make ? '💭 ' + htmlEsc_(o.make) : '',
+    /^[\d,]+$/.test(String(kr.naver || '')) ? '🇰🇷 네이버 「' + htmlEsc_(kr.q) + '」 ' + htmlEsc_(kr.naver) + '개' : '',
+    url ? '🔗 ' + htmlEsc_(url) : ''
+  ].filter(function (x) { return x; }).join('\n');
+}
+function sendProdCards_(opt) {
+  opt = opt || {};
+  var dry = !!opt.dry, tab = opt.tab === 'cards_test' ? 'cards_test' : 'cards';
+  var sh = SpreadsheetApp.openById(PROD_CARDS_SHEET_ID).getSheetByName(tab);
+  if (!sh) return { ok: false, error: tab + ' 탭 없음' };
+  var data = sh.getDataRange().getValues();
+  var hd = (data[0] || []).map(function (h) { return String(h).trim(); }), col = {};
+  hd.forEach(function (h, i) { if (h && col[h] == null) col[h] = i; });
+  if (col.key == null || col.send == null || col.sent == null) return { ok: true, tab: tab, skipped: 'send·sent 칸 아직 없음(PC 가 머리 줄을 채우면 시작)' };
+  var today = Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyy-MM-dd');
+  var day = function (v) { return v instanceof Date ? Utilities.formatDate(v, 'Asia/Seoul', 'yyyy-MM-dd') : String(v || '').trim().slice(0, 10); };
+  var lock = null;
+  if (!dry) { lock = LockService.getScriptLock(); if (!lock.tryLock(20000)) return { ok: false, error: '다른 실행이 잡고 있어 다음에' }; }
+  try {
+    var out = [];
+    for (var i = 1; i < data.length && out.length < 6; i++) {
+      var r = data[i], key = String(r[col.key] || '').trim(), sd = day(r[col.send]);
+      if (!key || !/^\d{4}-\d\d-\d\d$/.test(sd) || sd > today || String(r[col.sent] || '').trim()) continue;
+      if (!dry && key.charAt(0) === '_') continue;
+      if (Utilities.newBlob('pzc:a:' + key).getBytes().length > 64) { out.push({ key: key, row: i + 1, error: '키가 길어 단추에 안 들어감(64바이트)' }); continue; }
+      var o = {}; hd.forEach(function (h, j) { if (h) o[h] = r[j]; });
+      var text = prodCardText_(o, today);
+      var kb = { inline_keyboard: [[{ text: '⭐ 채택', callback_data: 'pzc:a:' + key }, { text: '✕ 패스', callback_data: 'pzc:p:' + key }]] };
+      if (dry) { out.push({ key: key, row: i + 1, send: sd, text: text, kb: kb }); continue; }
+      sendTGMessage(EUNWOO_CHAT_ID, text, kb);
+      sh.getRange(i + 1, col.sent + 1).setNumberFormat('@').setValue(Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyy-MM-dd HH:mm'));
+      out.push({ key: key, row: i + 1 });
+    }
+    if (!dry) SpreadsheetApp.flush();
+    return { ok: true, tab: tab, today: today, dry: dry, n: out.length, cards: out };
+  } finally { if (lock) lock.releaseLock(); }
+}
+// 단추 처리(채택|패스 → 케이스북) · 키가 _ 로 시작하면 시험이라 시트에 안 씀
+function prodCardPick_(key, yn) {
+  key = String(key || '').trim();
+  var v = yn === 'a' ? '채택' : '패스';
+  if (!key) return { ok: false, v: v };
+  if (key.charAt(0) === '_') return { ok: true, test: true, v: v, wouldSet: '🛒상품|' + key };
+  var r = appliedSetWeb_('🛒상품|' + key, true, v);
+  return { ok: !!(r && r.ok), v: v };
+}
+function tgEditMarkup_(chatId, messageId, markup) {
+  try {
+    UrlFetchApp.fetch('https://api.telegram.org/bot' + _botToken() + '/editMessageReplyMarkup', {
+      method: 'post', contentType: 'application/json',
+      payload: JSON.stringify({ chat_id: chatId, message_id: messageId, reply_markup: markup }), muteHttpExceptions: true
+    });
+  } catch (e) {}
+}
+
 // ===== 🎨 디자인 사례집 (매일 1개 개인 DM, 채택=시트표시만) =====
 // 시트 🎨디자인_사례 [ID,추가일,브랜드,제목,부제,핵심,적용,출처,상태,발송일시]. 상태=미발송→발송→채택/패스.
 function getDesignTab_() { return SpreadsheetApp.openById(PERSONAL_METRICS_SHEET_ID).getSheetByName('🎨 디자인_사례'); }
@@ -3950,7 +4170,9 @@ function cxHeartbeat(force) {
     dpMiss = Math.max(0, Math.round((new Date(yday) - new Date(dpLast)) / 86400000));
     var yd = yday.split('-');
     var ydayDow = new Date(Date.UTC(+yd[0], +yd[1] - 1, +yd[2])).getUTCDay();
-    if (dpMiss >= 2 || (dpMiss === 1 && ydayDow >= 1 && ydayDow <= 5)) {
+    // 2026-11-30 1창 · 은우 「헬스체크 그 한 줄만 빼기」: 17시 일간보고는 11/14 은우가 일부러 끔(발송 안 함 → 도장도 안 찍힘)
+    //   → 이 칸이 11/15부터 매일 「N일 빔」 헛경보(11/30 = 16일째). 경고만 뺌 · 숫자는 force 결과·return 에 그대로. 다시 켜려면 아래 false 를 지움.
+    if (false && (dpMiss >= 2 || (dpMiss === 1 && ydayDow >= 1 && ydayDow <= 5))) {
       issues.push('일간보고(17시)가 ' + dpMiss + '일 빔 (마지막 도장 ' + dpLast + ') → 데스크탑 전원·"IJ Daily Perf Report" 확인. 다시 켜면 공백은 자동으로 메워짐(발송 공백 메움 로직)');
     }
   } // 도장이 아예 없으면(첫 가동 전) 침묵 — 로컬이 한 번 발송하면 생긴다
@@ -3998,7 +4220,11 @@ function triggerCXWorkflow_(workflowFile, mode) {
   console.log(workflowFile + (mode ? ' (' + mode + ')' : '') + ' -> HTTP ' + code);
   return code;
 }
-function triggerDailyReport() { return triggerCXWorkflow_('daily-report.yml'); }
+function triggerDailyReport() {
+  // T294 해외 상품 카드 9시 — GitHub 리포트가 실패해도 카드는 가게 여기서 먼저(실패해도 리포트는 그대로 띄움)
+  try { var pc = sendProdCards_({}); Logger.log('[상품 카드] ' + JSON.stringify(pc).slice(0, 300)); } catch (e) { Logger.log('[상품 카드 실패] ' + e); }
+  return triggerCXWorkflow_('daily-report.yml');
+}
 
 function triggerUXDraft()     { return triggerCXWorkflow_('daily-report.yml', 'ux_draft'); }
 function triggerUXSend()      { return triggerCXWorkflow_('daily-report.yml', 'ux_send'); }
