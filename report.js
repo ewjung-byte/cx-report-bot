@@ -470,7 +470,10 @@ function cafe24OrderRevenue(o) {
 //   refresh_token 이 회전해 그쪽 자동화가 멈춘다(이태리 토큰과 같은 규칙). 토큰이 안 먹으면 조용히 빠진다(보고는 그대로).
 // 로컬 = 마운트된 G: 파일 · 클라우드 = Drive API(파일 번호는 비밀이 아님 — 읽으려면 구글 인증이 필요).
 const KAMASOT_TOKEN_DRIVE_FILE_ID = process.env.KAMASOT_TOKEN_DRIVE_FILE_ID || '1rYO1lJ965zNUzHBjI8KUaf88TgzTndwC';
-async function getKamasotDaily(date) {
+// ★12/7 T540: 기간으로 넓힘(주간 보고 카마솥 칸) · 일간은 getKamasotDaily 가 하루로 부른다
+async function getKamasotDaily(date) { return getKamasotRange(date, date); }
+async function getKamasotRange(startDate, endDate) {
+  endDate = endDate || startDate;
   try {
     let tok = tryReadJson('G:/공유 드라이브/4. 이태리정미소-자동화/tokens/kamasot.token.json');
     if (!tok || !tok.access_token) tok = await loadCafe24FromDrive(KAMASOT_TOKEN_DRIVE_FILE_ID);
@@ -479,7 +482,7 @@ async function getKamasotDaily(date) {
     const all = [];
     for (let offset = 0; offset <= 2000; offset += 100) {
       // ⚠️버전 머리말을 붙이지 않는다 — 카마솥 앱은 기본 2026-03-01 이라 이태리용 2025-12-01 을 붙이면 400 으로 거절된다(9/28 실측)
-      const data = await fetchJson(`https://${mall}.cafe24api.com/api/v2/admin/orders?start_date=${date}&end_date=${date}&limit=100&offset=${offset}`,
+      const data = await fetchJson(`https://${mall}.cafe24api.com/api/v2/admin/orders?start_date=${startDate}&end_date=${endDate}&limit=100&offset=${offset}`,
         { 'Authorization': `Bearer ${tok.access_token}` });
       if (!data || !Array.isArray(data.orders)) { if (offset === 0) { console.warn('[카마솥] 주문 조회 실패 — 토큰·권한 확인 필요'); return null; } break; }
       all.push(...data.orders);
@@ -1476,7 +1479,7 @@ async function getActivePromoFunnel(promos) {
     const allCamps = actives.flatMap(p => p._camps).filter(Boolean);
     const gaMap = {};
     if (allCamps.length) {
-      const g = await ga4Fetch(token, { dateRanges: [{ startDate: actives.reduce((a, p) => a < p.start ? a : p.start, dateStr(0)), endDate: dateStr(0) }], metrics: [{ name: 'sessions' }], dimensions: [{ name: 'sessionCampaignName' }], dimensionFilter: { filter: { fieldName: 'sessionCampaignName', inListFilter: { values: allCamps } } } });
+      const g = await ga4FetchIt(token, { dateRanges: [{ startDate: actives.reduce((a, p) => a < p.start ? a : p.start, dateStr(0)), endDate: dateStr(0) }], metrics: [{ name: 'sessions' }], dimensions: [{ name: 'sessionCampaignName' }], dimensionFilter: { filter: { fieldName: 'sessionCampaignName', inListFilter: { values: allCamps } } } });
       (g.rows || []).forEach(x => gaMap[x.dimensionValues[0].value] = +x.metricValues[0].value);
     }
     const lines = [];
@@ -1549,7 +1552,7 @@ async function getDailySignals(mode) {
     //              오가닉 통에 섞여 담기율을 끌어내림 → "오가닉도 하락 = 사이트 점검(은우)" 오진이 남았음.
     //   개편 = 광고는 하루(표본 1,400대라 신뢰) / 오가닉은 3일 묶음(표본 500+ 확보)으로 분리 판정.
     const splitRates = async (s, e) => {
-      const r = await ga4Fetch(token, { dateRanges: [{ startDate: s, endDate: e }], metrics: [{ name: 'eventCount' }], dimensions: [{ name: 'eventName' }, { name: 'sessionDefaultChannelGroup' }], dimensionFilter: { filter: { fieldName: 'eventName', inListFilter: { values: ['view_item', 'add_to_cart'] } } } });
+      const r = await ga4FetchIt(token, { dateRanges: [{ startDate: s, endDate: e }], metrics: [{ name: 'eventCount' }], dimensions: [{ name: 'eventName' }, { name: 'sessionDefaultChannelGroup' }], dimensionFilter: { filter: { fieldName: 'eventName', inListFilter: { values: ['view_item', 'add_to_cart'] } } } });
       const ad = { v: 0, a: 0 }, og = { v: 0, a: 0 }, un = { v: 0, a: 0 };
       (r.rows || []).forEach(x => {
         const ev = x.dimensionValues[0].value, ch = x.dimensionValues[1].value, n = +x.metricValues[0].value;
@@ -1569,7 +1572,7 @@ async function getDailySignals(mode) {
         const flt = organicOnly ? { filter: { fieldName: 'sessionDefaultChannelGroup', stringFilter: { matchType: 'CONTAINS', value: 'Organic' } } }
           : { filter: { fieldName: 'sessionDefaultChannelGroup', stringFilter: { matchType: 'PARTIAL_REGEXP', value: 'Paid|Cross-network|Display' } } };
         const grab = async (a, b) => {
-          const r = await ga4Fetch(token, {
+          const r = await ga4FetchIt(token, {
             dateRanges: [{ startDate: a, endDate: b }], dimensions: [{ name: 'landingPagePlusQueryString' }],
             metrics: [{ name: 'sessions' }, { name: 'addToCarts' }], dimensionFilter: flt, limit: 60,
           });
@@ -1605,7 +1608,7 @@ async function getDailySignals(mode) {
       const one = async (flt) => {
         const body = { dateRanges: [{ startDate: a, endDate: b }], metrics: [{ name: 'sessions' }] };
         if (flt) body.dimensionFilter = flt;
-        const r = await ga4Fetch(token, body);
+        const r = await ga4FetchIt(token, body);
         return +((((r.rows || [])[0] || {}).metricValues || [{ value: 0 }])[0].value) || 0;
       };
       const skinFlt = { filter: { fieldName: 'landingPagePlusQueryString', stringFilter: { matchType: 'CONTAINS', value: '/skin-skin' } } };
@@ -1654,7 +1657,7 @@ async function getDailySignals(mode) {
       else if (rel >= 30) out.push(`📈 오가닉 담기율 최근3일 ${o3.og.rate.toFixed(1)}% (직전7일 ${oP.og.rate.toFixed(1)}%) ↑${Math.round(rel)}%` + await whatWorked(dateStr(3), dateStr(1), dateStr(10), dateStr(4), true));
     }
     const chMap2 = async (s, e) => {
-      const r = await ga4Fetch(token, { dateRanges: [{ startDate: s, endDate: e }], metrics: [{ name: 'sessions' }], dimensions: [{ name: 'sessionDefaultChannelGroup' }] });
+      const r = await ga4FetchIt(token, { dateRanges: [{ startDate: s, endDate: e }], metrics: [{ name: 'sessions' }], dimensions: [{ name: 'sessionDefaultChannelGroup' }] });
       const m = {}; (r.rows || []).forEach(x => m[x.dimensionValues[0].value] = +x.metricValues[0].value); return m;
     };
     const yCh = await chMap2(y, y), pCh = await chMap2(p0, p1);
@@ -1662,7 +1665,7 @@ async function getDailySignals(mode) {
     //   유입 증감 자체는 광고비를 쓴 결과라 미주 영역이다. **우리가 볼 것은 "그 유입이 담기로 이어졌나"**다.
     //   그래서 유입 알림에 담기 건수를 동반한다(비율이 아니라 건수 — 분모 오염에 안 흔들린다).
     const cartMap = async (s, e) => {
-      const r = await ga4Fetch(token, {
+      const r = await ga4FetchIt(token, {
         dateRanges: [{ startDate: s, endDate: e }], metrics: [{ name: 'eventCount' }],
         dimensions: [{ name: 'sessionDefaultChannelGroup' }],
         dimensionFilter: { filter: { fieldName: 'eventName', stringFilter: { value: 'add_to_cart' } } },
@@ -1707,7 +1710,7 @@ async function getDailySignals(mode) {
         if (rel > 0) {
           try {
             const srcQ = async (a, b) => {
-              const r = await ga4Fetch(token, {
+              const r = await ga4FetchIt(token, {
                 dateRanges: [{ startDate: a, endDate: b }], dimensions: [{ name: 'sessionSourceMedium' }],
                 metrics: [{ name: 'sessions' }],
                 dimensionFilter: { filter: { fieldName: 'sessionDefaultChannelGroup', stringFilter: { value: nm } } }, limit: 25,
@@ -2017,21 +2020,45 @@ function warnIfTruncated(body, j) {
   } catch (e) { }
 }
 
-// GA4 주간 비교 데이터
+// ★2026-12-07 T540 (은우 「주간보고 데이터부터 보자 · 카마솥 거 넣어 · 일간도」 → 표 보고 「오케이」)
+//   GA4 속성 하나에 두 몰(italy-jungmiso.com · ka-masot.com)이 같이 쌓인다 — 그동안 이태리 보고가 카마솥 방문까지 셌다
+//   (12/1~12/7 실측: 세션 9,351 중 카마솥 1,220 · SNS 유입 급증의 61%가 카마솥 공구 링크).
+//   이태리 = 카마솥 주소만 뺀 것(주소 없는 외부결제 MP 구매 = 이태리 주문이라 남김 · pushExternalOrdersToGA4 는 이태리 몰만 보냄)
+//   카마솥 = ka-masot 주소만 → 보고에 칸을 따로 둔다.
+const GA4_HOST_KM = { filter: { fieldName: 'hostName', stringFilter: { matchType: 'CONTAINS', value: 'ka-masot' } } };
+const GA4_HOST_NOT_KM = { notExpression: GA4_HOST_KM };
+function ga4Host(body, f) {
+  if (!body.dimensionFilter) return { ...body, dimensionFilter: f };
+  return { ...body, dimensionFilter: { andGroup: { expressions: [body.dimensionFilter, f] } } };
+}
+// 카마솥 GA4 채널별 세션·구매 (주간·일간 같이 씀) → { sessions, purchases, channels:[{name,sessions,purchases}] }
+// 이태리만 세는 조회 (12/7 T540) — 카마솥 주소를 빼고 GA4 에 묻는다. 주소 없는 외부 결제 구매(MP)는 남는다(이태리 것)
+function ga4FetchIt(token, body) { return ga4Fetch(token, ga4Host(body, GA4_HOST_NOT_KM)); }
+async function getGA4KamasotRange(token, startDate, endDate) {
+  const r = await ga4Fetch(token, ga4Host({ dateRanges:[{ startDate, endDate }], metrics:[{name:'sessions'},{name:'ecommercePurchases'}], dimensions:[{name:'sessionDefaultChannelGroup'}] }, GA4_HOST_KM));
+  const channels = (r.rows || []).map(x => ({ name: x.dimensionValues[0].value, sessions: parseInt(x.metricValues[0].value), purchases: parseInt(x.metricValues[1].value) }))
+    .sort((a, b) => b.sessions - a.sessions);
+  return { sessions: channels.reduce((s, c) => s + c.sessions, 0), purchases: channels.reduce((s, c) => s + c.purchases, 0), channels };
+}
+
+// GA4 주간 비교 데이터 (이태리만 · 카마솥은 km 칸으로 따로)
 async function getGA4Weekly() {
   try {
     const token = await getGA4Token();
     const tw = { startDate: dateStr(7), endDate: dateStr(1) };
     const lw = { startDate: dateStr(14), endDate: dateStr(8) };
     const base = (dr) => ({ dateRanges:[dr] });
+    const it = (body) => ga4Host(body, GA4_HOST_NOT_KM);
 
-    const [chThis, chLast, utThis, utLast, landingRes, productsRes] = await Promise.all([
-      ga4Fetch(token, { ...base(tw), metrics:[{name:'sessions'},{name:'averageSessionDuration'}], dimensions:[{name:'sessionDefaultChannelGroup'}] }),
-      ga4Fetch(token, { ...base(lw), metrics:[{name:'sessions'}], dimensions:[{name:'sessionDefaultChannelGroup'}] }),
-      ga4Fetch(token, { ...base(tw), metrics:[{name:'sessions'},{name:'ecommercePurchases'}], dimensions:[{name:'newVsReturning'}] }),
-      ga4Fetch(token, { ...base(lw), metrics:[{name:'sessions'},{name:'ecommercePurchases'}], dimensions:[{name:'newVsReturning'}] }),
-      ga4Fetch(token, { ...base(tw), metrics:[{name:'sessions'},{name:'ecommercePurchases'}], dimensions:[{name:'landingPagePlusQueryString'}], limit:5, orderBys:[{metric:{metricName:'sessions'},desc:true}] }),
-      ga4Fetch(token, { ...base(tw), metrics:[{name:'screenPageViews'},{name:'sessions'},{name:'ecommercePurchases'}], dimensions:[{name:'pagePathPlusQueryString'}], limit:50, orderBys:[{metric:{metricName:'sessions'},desc:true}] }),
+    const [chThis, chLast, utThis, utLast, landingRes, productsRes, kmThis, kmLast] = await Promise.all([
+      ga4Fetch(token, it({ ...base(tw), metrics:[{name:'sessions'},{name:'averageSessionDuration'}], dimensions:[{name:'sessionDefaultChannelGroup'}] })),
+      ga4Fetch(token, it({ ...base(lw), metrics:[{name:'sessions'}], dimensions:[{name:'sessionDefaultChannelGroup'}] })),
+      ga4Fetch(token, it({ ...base(tw), metrics:[{name:'sessions'},{name:'ecommercePurchases'}], dimensions:[{name:'newVsReturning'}] })),
+      ga4Fetch(token, it({ ...base(lw), metrics:[{name:'sessions'},{name:'ecommercePurchases'}], dimensions:[{name:'newVsReturning'}] })),
+      ga4Fetch(token, it({ ...base(tw), metrics:[{name:'sessions'},{name:'ecommercePurchases'}], dimensions:[{name:'landingPagePlusQueryString'}], limit:5, orderBys:[{metric:{metricName:'sessions'},desc:true}] })),
+      ga4Fetch(token, it({ ...base(tw), metrics:[{name:'screenPageViews'},{name:'sessions'},{name:'ecommercePurchases'}], dimensions:[{name:'pagePathPlusQueryString'}], limit:50, orderBys:[{metric:{metricName:'sessions'},desc:true}] })),
+      getGA4KamasotRange(token, tw.startDate, tw.endDate).catch(() => null),
+      getGA4KamasotRange(token, lw.startDate, lw.endDate).catch(() => null),
     ]);
 
     const channels = {};
@@ -2081,7 +2108,7 @@ async function getGA4Weekly() {
     });
     const topProducts = Object.values(products).sort((a,b)=>b.sessions-a.sessions).slice(0,5);
 
-    return { channels, userType, landings, topProducts };
+    return { channels, userType, landings, topProducts, km: kmThis ? { cur: kmThis, prev: kmLast } : null };
   } catch(e) { console.error('GA4 오류:', e.message); return null; }
 }
 
@@ -2175,18 +2202,21 @@ async function getGA4Daily(dateStrYmd) {
     // 전일(D-1) 채널 — 유입 섹션 전일대비용
     const _pv = new Date(dateStrYmd + 'T00:00:00Z'); _pv.setUTCDate(_pv.getUTCDate() - 1);
     const prevYmd = _pv.toISOString().slice(0, 10);
-    const [chRes, utRes, pageRes, funnelRes, chPrevRes, devRes, engRes] = await Promise.all([
-      ga4Fetch(token, { dateRanges:[range], metrics:[{name:'sessions'},{name:'ecommercePurchases'}], dimensions:[{name:'sessionDefaultChannelGroup'}], limit: 8, orderBys:[{metric:{metricName:'sessions'},desc:true}] }),
-      ga4Fetch(token, { dateRanges:[range], metrics:[{name:'sessions'},{name:'ecommercePurchases'}], dimensions:[{name:'newVsReturning'}] }),
-      ga4Fetch(token, { dateRanges:[range], metrics:[{name:'screenPageViews'},{name:'sessions'}], dimensions:[{name:'pagePathPlusQueryString'}], limit: 40, orderBys:[{metric:{metricName:'screenPageViews'},desc:true}] }),
+    // ★12/7 T540: 이태리 조회는 모두 카마솥 주소를 뺀다(위 GA4_HOST_NOT_KM 설명) · 카마솥은 km 칸으로 따로
+    const it = (body) => ga4Host(body, GA4_HOST_NOT_KM);
+    const [chRes, utRes, pageRes, funnelRes, chPrevRes, devRes, engRes, kmRes] = await Promise.all([
+      ga4Fetch(token, it({ dateRanges:[range], metrics:[{name:'sessions'},{name:'ecommercePurchases'}], dimensions:[{name:'sessionDefaultChannelGroup'}], limit: 8, orderBys:[{metric:{metricName:'sessions'},desc:true}] })),
+      ga4Fetch(token, it({ dateRanges:[range], metrics:[{name:'sessions'},{name:'ecommercePurchases'}], dimensions:[{name:'newVsReturning'}] })),
+      ga4Fetch(token, it({ dateRanges:[range], metrics:[{name:'screenPageViews'},{name:'sessions'}], dimensions:[{name:'pagePathPlusQueryString'}], limit: 40, orderBys:[{metric:{metricName:'screenPageViews'},desc:true}] })),
       // 결제 단계별 이탈 — 이벤트 횟수 X, "이벤트가 발생한 세션 수"(사람 기준)로 집계.
       // eventCount는 한 사람이 결제창 들락날락하면 중복 카운트(예: 5/21 begin_checkout 37건=실제 24세션).
-      ga4Fetch(token, { dateRanges:[range], metrics:[{name:'sessions'}], dimensions:[{name:'eventName'}], dimensionFilter:{ filter:{ fieldName:'eventName', inListFilter:{ values:['add_to_cart','begin_checkout','purchase'] } } } }),
-      ga4Fetch(token, { dateRanges:[{startDate:prevYmd,endDate:prevYmd}], metrics:[{name:'sessions'}], dimensions:[{name:'sessionDefaultChannelGroup'}], limit: 12 }),
+      ga4Fetch(token, it({ dateRanges:[range], metrics:[{name:'sessions'}], dimensions:[{name:'eventName'}], dimensionFilter:{ filter:{ fieldName:'eventName', inListFilter:{ values:['add_to_cart','begin_checkout','purchase'] } } } })),
+      ga4Fetch(token, it({ dateRanges:[{startDate:prevYmd,endDate:prevYmd}], metrics:[{name:'sessions'}], dimensions:[{name:'sessionDefaultChannelGroup'}], limit: 12 })),
       // 디바이스(모바일/PC) — Clarity 한도 시 방문환경 백업용 (Clarity와 독립적으로 GA4가 항상 채움)
-      ga4Fetch(token, { dateRanges:[range], metrics:[{name:'sessions'}], dimensions:[{name:'deviceCategory'}] }),
+      ga4Fetch(token, it({ dateRanges:[range], metrics:[{name:'sessions'}], dimensions:[{name:'deviceCategory'}] })),
       // 체류시간·페이지뎁스 — 오늘+전일 두 구간 한 쿼리(dateRange 차원 자동 추가). 나중 추세비교용으로 스냅샷에도 적재
-      ga4Fetch(token, { dateRanges:[range, {startDate:prevYmd, endDate:prevYmd}], metrics:[{name:'averageSessionDuration'},{name:'screenPageViewsPerSession'}] }),
+      ga4Fetch(token, it({ dateRanges:[range, {startDate:prevYmd, endDate:prevYmd}], metrics:[{name:'averageSessionDuration'},{name:'screenPageViewsPerSession'}] })),
+      getGA4KamasotRange(token, dateStrYmd, dateStrYmd).catch(() => null),
     ]);
     // 디바이스 집계
     const devMap = {};
@@ -2239,7 +2269,7 @@ async function getGA4Daily(dateStrYmd) {
       if (which === 'date_range_0') { eng.durSec = dur; eng.pages = pg; }
       else { eng.durSecPrev = dur; eng.pagesPrev = pg; }
     });
-    return { channels, channelsPrev, userType, surlSessions, checkoutFunnel, totalSessions: ga4Sessions, mobilePct: ga4MobilePct, pcPct: ga4PcPct, engagement: eng };
+    return { channels, channelsPrev, userType, surlSessions, checkoutFunnel, totalSessions: ga4Sessions, mobilePct: ga4MobilePct, pcPct: ga4PcPct, engagement: eng, km: kmRes };
   } catch(e) { console.error('GA4 일간 오류:', e.message); return null; }
 }
 
@@ -3818,7 +3848,11 @@ async function dailyReport() {
   }
   // 🍳 카마솥 — 같은 날 카페24 주문(취소 제외). 조회가 안 되면 줄을 안 넣는다(2026-09-28)
   const kmDaily = await getKamasotDaily(today);
-  if (kmDaily) concl.push(`🍳 카마솥 <b>${formatMoney(kmDaily.revenue)}</b> · ${kmDaily.count}건${kmDaily.canceled ? ` (취소 ${kmDaily.canceled})` : ''}`);
+  // ★12/7 T540: GA4 카마솥 방문·구매도 같은 줄에(위 💰·⚡ 는 이태리만)
+  const kmG = ga4Daily?.km;
+  const kmGa = kmG ? ` · 방문 ${kmG.sessions.toLocaleString()} · GA4 구매 ${kmG.purchases}` : '';
+  if (kmDaily) concl.push(`🍳 카마솥 <b>${formatMoney(kmDaily.revenue)}</b> · ${kmDaily.count}건${kmDaily.canceled ? ` (취소 ${kmDaily.canceled})` : ''}${kmGa}`);
+  else if (kmG) concl.push(`🍳 카마솥 방문 ${kmG.sessions.toLocaleString()} · GA4 구매 ${kmG.purchases} (카페24 조회 실패)`);
   if (sumFlow) concl.push(`🚪 유입 <b>${sumFlow.tot.toLocaleString()}세션</b>${sumFlow.arrow}`);
   // ⏱ 체류·페이지뎁스 — 사이트가 좋아지는지 나쁜지 추세 비교용 (2026-08-04 은우 요청)
   if (ga4Daily?.engagement?.durSec > 0) {
@@ -4145,7 +4179,7 @@ async function getDramaMetrics(thisStart, thisEnd) {
     //   ⚠️그래서 `드라마_방영시간대배수` 는 9/9 이후 크리테오가 섞인 값이다. 해석할 때 빼고 봐야 한다.
     //   빼고 재는 도구는 `cx-data/bot/_drama_spike.js`. 상세 memory/project_drama_sponsorship
     // ① 30분 슬롯 (20:00~23:30) — 주말만
-    const hm = await ga4Fetch(token, {
+    const hm = await ga4FetchIt(token, {
       dateRanges: [{ startDate: base.start, endDate: thisEnd }],
       dimensions: [{ name: 'dateHourMinute' }], metrics: [{ name: 'sessions' }], limit: 100000,
     });
@@ -4167,7 +4201,7 @@ async function getDramaMetrics(thisStart, thisEnd) {
     });
 
     // ②③ 일자별 브랜드검색 / 세션·신규
-    const bs = await ga4Fetch(token, {
+    const bs = await ga4FetchIt(token, {
       dateRanges: [{ startDate: base.start, endDate: thisEnd }],
       dimensions: [{ name: 'date' }, { name: 'sessionSource' }, { name: 'sessionMedium' }],
       metrics: [{ name: 'sessions' }], limit: 5000,
@@ -4177,7 +4211,7 @@ async function getDramaMetrics(thisStart, thisEnd) {
       const ymd = ymdOf(x.dimensionValues[0].value), src = x.dimensionValues[1].value, med = x.dimensionValues[2].value;
       if (med === 'organic' || /search\.naver/.test(src)) brand[ymd] = (brand[ymd] || 0) + (+x.metricValues[0].value);
     });
-    const su = await ga4Fetch(token, {
+    const su = await ga4FetchIt(token, {
       dateRanges: [{ startDate: base.start, endDate: thisEnd }],
       dimensions: [{ name: 'date' }], metrics: [{ name: 'sessions' }, { name: 'newUsers' }], limit: 200,
     });
@@ -4206,7 +4240,7 @@ async function getPageViewWoW() {
     if (!token) return null;
     const tw = { startDate: dateStr(7), endDate: dateStr(1) };
     const lw = { startDate: dateStr(14), endDate: dateStr(8) };
-    const q = (dr) => ga4Fetch(token, { dateRanges: [dr], metrics: [{ name: 'screenPageViews' }], dimensions: [{ name: 'pagePathPlusQueryString' }], limit: 400 });
+    const q = (dr) => ga4Fetch(token, ga4Host({ dateRanges: [dr], metrics: [{ name: 'screenPageViews' }], dimensions: [{ name: 'pagePathPlusQueryString' }], limit: 400 }, GA4_HOST_NOT_KM));   // 12/7 T540 이태리만
     const [t, l] = await Promise.all([q(tw), q(lw)]);
     const bucket = (rows) => {
       const b = { 레시피: 0, 상품상세: 0, 장바구니: 0, 메인: 0, 마이페이지: 0 };
@@ -4233,13 +4267,13 @@ async function getUtmChannelEffect() {
     const token = await getGA4Token();
     if (!token) return null;
     const tw = { startDate: dateStr(7), endDate: dateStr(1) };
-    const res = await ga4Fetch(token, {
+    const res = await ga4Fetch(token, ga4Host({   // 12/7 T540 이태리만
       dateRanges: [tw],
       metrics: [{ name: 'sessions' }, { name: 'addToCarts' }, { name: 'ecommercePurchases' }, { name: 'purchaseRevenue' }],
       dimensions: [{ name: 'sessionMedium' }, { name: 'sessionCampaignName' }],
       dimensionFilter: { filter: { fieldName: 'sessionMedium', inListFilter: { values: ['print', 'cta', 'influencer'] } } },
       limit: 50, orderBys: [{ metric: { metricName: 'sessions' }, desc: true }],
-    });
+    }, GA4_HOST_NOT_KM));
     // 캠페인 한글 라벨 — 그룹 안 세부 표시용 (재입고·웰컴 등이 그룹에 묻히지 않게)
     const campLabel = (c) => {
       if (/^recipe/.test(c)) return '레시피';
@@ -4279,7 +4313,7 @@ async function getUtmCampaignRows(start, end) {
     if (!token) return [];
     const MED = { cta: '친구톡/카카오', influencer: '인플루언서', cpc: '구글광고', print: '엽서QR', paid_social: '유료SNS' };
     const SKIP = ['(not set)', '(referral)', '(direct)', '(organic)', '(data not available)', ''];
-    const res = await ga4Fetch(token, {
+    const res = await ga4FetchIt(token, {
       dateRanges: [{ startDate: start, endDate: end }],
       metrics: [{ name: 'sessions' }, { name: 'ecommercePurchases' }, { name: 'purchaseRevenue' }],
       dimensions: [{ name: 'sessionMedium' }, { name: 'sessionCampaignName' }],
@@ -4299,7 +4333,7 @@ async function getButtonClickRows(start, end) {
   try {
     const token = await getGA4Token();
     if (!token) return [];
-    const res = await ga4Fetch(token, {
+    const res = await ga4FetchIt(token, {
       dateRanges: [{ startDate: start, endDate: end }],
       dimensions: [{ name: 'customEvent:button_zone' }, { name: 'customEvent:button_label' }],
       metrics: [{ name: 'eventCount' }],
@@ -4391,7 +4425,7 @@ async function weeklyReport() {
   const display = `${formatDate(thisStart)} ~ ${formatDate(thisEnd)}`;
   console.log(`[주간] ${display}`);
 
-  const [metaThis, metaLast, cafe24This, cafe24Last, clarity, ga4, reviews, repurchase, pvWoW, drama, cafe24Products] = await Promise.all([
+  const [metaThis, metaLast, cafe24This, cafe24Last, clarity, ga4, reviews, repurchase, pvWoW, drama, cafe24Products, kmThis, kmLast] = await Promise.all([
     getMetaStats(thisStart, thisEnd),
     getMetaStats(dateStr(14), dateStr(8)),
     getCafe24Sales(thisStart, thisEnd),
@@ -4403,6 +4437,8 @@ async function weeklyReport() {
     getPageViewWoW(),
     getDramaMetrics(thisStart, thisEnd),   // 🎬 드라마 협찬 3지표
     getCafe24SalesByProduct(thisStart, thisEnd),
+    getKamasotRange(thisStart, thisEnd),        // 🍳 12/7 T540 카마솥 칸
+    getKamasotRange(dateStr(14), dateStr(8)),
   ]);
   // cafe24 무거운 호출(365일 orders·쿠폰 issues)은 순차 실행 —
   // Promise.all 동시 실행 시 cafe24 rate limit으로 최신 chunk가 누락돼 골든존이 부분 데이터(휴면만)로 나옴.
@@ -4420,10 +4456,10 @@ async function weeklyReport() {
   try {
     const _tk = await getGA4Token();
     if (_tk) {
-      const q = (s, e) => ga4Fetch(_tk, {
+      const q = (s, e) => ga4Fetch(_tk, ga4Host({   // 12/7 T540 이태리만
         dateRanges: [{ startDate: s, endDate: e }],
         dimensions: [{ name: 'sessionSource' }, { name: 'sessionMedium' }], metrics: [{ name: 'sessions' }], limit: 300,
-      });
+      }, GA4_HOST_NOT_KM));
       const pick = rows => {
         let nv = 0, gg = 0;
         (rows || []).forEach(x => {
@@ -4499,7 +4535,7 @@ async function weeklyReport() {
   // 📄 주간 페이지뷰 시트 적재 (PV=실측 사람트래픽, 비교 baseline 누적) — 매주 자동, 같은 주차 upsert
   try {
     const _t = await getGA4Token();
-    const _pv = await ga4Fetch(_t, { dateRanges: [{ startDate: thisStart, endDate: thisEnd }], metrics: [{ name: 'screenPageViews' }, { name: 'sessions' }, { name: 'activeUsers' }] });
+    const _pv = await ga4FetchIt(_t, { dateRanges: [{ startDate: thisStart, endDate: thisEnd }], metrics: [{ name: 'screenPageViews' }, { name: 'sessions' }, { name: 'activeUsers' }] });
     const _mv = _pv.rows && _pv.rows[0] ? _pv.rows[0].metricValues : null;
     await postToAppsScript({ action: 'record_weekly_pv', rows: [{ period: `${thisStart}~${thisEnd}`, start: thisStart, end: thisEnd, pv: _mv ? +_mv[0].value : 0, sessions: _mv ? +_mv[1].value : 0, users: _mv ? +_mv[2].value : 0 }] }, APPS_SCRIPT_URL).catch(() => {});
     console.log('[주간 PV 적재]', `${thisStart}~${thisEnd}`, _mv ? _mv[0].value : 0);
@@ -4527,6 +4563,17 @@ async function weeklyReport() {
     .forEach(([k, v]) => merged.push([chMap[k] || k, v.cur.sessions, v.prev.sessions]));
   const chLines = merged.filter(m => m[1] > 0).map(([name, c, p]) => `${name}: ${c}명${wowSafe(c, p)}`).join('\n');
   const searchSplit = searchSplitLine;   // 위(시트 저장 전)에서 계산됨
+
+  // 🍳 카마솥 칸 (12/7 T540 은우 OK) — 위 유입 경로·전환율은 이태리만, 카마솥은 여기서 따로
+  const kmW = ga4?.km;
+  const kmLines = [];
+  if (kmThis) kmLines.push(`매출 ${formatMoney(kmThis.revenue)}${kmLast ? diff(kmThis.revenue, kmLast.revenue) : ''} · 주문 ${kmThis.count}건${kmLast ? ` (전주 ${kmLast.count}건)` : ''}`);
+  if (kmW?.cur) {
+    kmLines.push(`방문 ${kmW.cur.sessions.toLocaleString()}명${wowSafe(kmW.cur.sessions, kmW.prev?.sessions)} · GA4 구매 ${kmW.cur.purchases}건`);
+    const kmTop = kmW.cur.channels.filter(c => c.name !== 'Unassigned' && c.sessions > 0).slice(0, 3).map(c => `${chMap[c.name] || c.name} ${c.sessions}`).join(' · ');
+    if (kmTop) kmLines.push(`어디서: ${kmTop}`);
+  }
+  const kmBlock = kmLines.length ? `\n🍳 <b>카마솥</b> (전주대비)\n${kmLines.join('\n')}\n` : '';
 
   // 사이트 전환율 = cafe24 주문 ÷ GA4 총세션 (양끝 정확). Clarity funnel은 페이지 방문 수(순차 아님)라 비율 오해 → 카운트만 + 진짜 전환율 별도.
   const ga4TotalSess = Object.values(ga4?.channels || {}).reduce((a, v) => a + (v.cur?.sessions || 0), 0);
@@ -4666,7 +4713,7 @@ async function weeklyReport() {
       //   레시피 착지 세션의 담기율을 같이 재서, 낮으면 **무엇을 고칠지**까지 문장에 넣는다.
       let recipeAct = '';
       try {
-        const rr = await ga4Fetch(token, {
+        const rr = await ga4FetchIt(token, {
           dateRanges: [{ startDate: dateStr(7), endDate: dateStr(1) }],
           dimensions: [{ name: 'landingPagePlusQueryString' }],
           metrics: [{ name: 'sessions' }, { name: 'addToCarts' }], limit: 100,
@@ -4778,10 +4825,10 @@ ${payLine}
 🛒 <b>광고 랜딩 상품별 실판매</b> (cafe24 원장 · GA4엔 안 잡힘)
 ${adLine}
 
-📊 <b>유입 경로</b> (전주대비)
+📊 <b>유입 경로</b> (이태리만 · 전주대비)
 ${chLines}${searchSplit}
 ${userTypeLine}
-${dramaLine}
+${kmBlock}${dramaLine}
 <i>※ 매출·광고 ROAS·퍼널·상품별·리뷰는 송마망봇 월요일 보고 (중복 제거)</i>`;
 
   const claudeMsg = analysis ? `🤖 <b>이번 주 판단</b>\n${analysis}` : '';
@@ -4819,7 +4866,7 @@ ${dramaLine}
       // ★크리테오 무료광고를 뺀다 (2026-09-24) — 9/9부터 상품조회의 52~64% 가 크리테오였고 그 사람들은 거의 안 담는다.
       //   그래서 담기율이 8~9.7% → 2.8~4.1% 로 「반토막」처럼 적혔다. 빼고 재면 7.2~8.6% — 조금 내려온 정도다.
       //   (드라마 지표의 크리테오 제외는 9/23 은우 「의미 없」으로 되돌렸지만, 담기율은 결제율 판단의 핵심이라 다르다)
-      const _ga = await ga4Fetch(_tk, {
+      const _ga = await ga4FetchIt(_tk, {
         dateRanges: [{ startDate: thisStart, endDate: thisEnd }],
         dimensions: [{ name: 'pagePathPlusQueryString' }, { name: 'eventName' }], metrics: [{ name: 'eventCount' }],
         dimensionFilter: { andGroup: { expressions: [
@@ -4873,7 +4920,7 @@ ${dramaLine}
       //   begin_checkout 은 주문서 도달의 33%만 찍는 고장 이벤트라 쓰지 않고 주문서 page_view 로 잰다(2026-09-18 검증).
       //   분자 GA4 purchase 세션 600 ≈ 원장 결제창 경유 주문 590 → 외부 주문형은 여기 안 잡히는 게 정상이다.
       try {
-        const _sessOf = async (f) => { const j = await ga4Fetch(_tk, { dateRanges: [{ startDate: thisStart, endDate: thisEnd }], dimensions: [{ name: f.d }], metrics: [{ name: 'sessions' }], dimensionFilter: { filter: { fieldName: f.d, stringFilter: { matchType: 'EXACT', value: f.v } } } }); return j.rows && j.rows[0] ? +j.rows[0].metricValues[0].value : 0; };
+        const _sessOf = async (f) => { const j = await ga4FetchIt(_tk, { dateRanges: [{ startDate: thisStart, endDate: thisEnd }], dimensions: [{ name: f.d }], metrics: [{ name: 'sessions' }], dimensionFilter: { filter: { fieldName: f.d, stringFilter: { matchType: 'EXACT', value: f.v } } } }); return j.rows && j.rows[0] ? +j.rows[0].metricValues[0].value : 0; };
         const _ofs = await _sessOf({ d: 'pagePath', v: '/order/orderform.html' });
         const _pus = await _sessOf({ d: 'eventName', v: 'purchase' });
         if (_ofs) _rows.push([_label, thisStart, thisEnd, '주문서전환율', '자사몰 결제창', +(_pus / _ofs * 100).toFixed(1), _ofs, `구매 세션 ${_pus}`, '']);
@@ -4882,14 +4929,14 @@ ${dramaLine}
       //   `?from=topbar` 로 갈랐다(내부 링크라 UTM 금지 — 세션·유입출처를 덮어써 광고 측정이 망가진다).
       //   분모는 페이지뷰가 아니라 세션: 띠를 X 로 닫아도 페이지뷰는 계속 늘어 클릭률이 낮게 나온다.
       try {
-        const _tj = await ga4Fetch(_tk, {
+        const _tj = await ga4FetchIt(_tk, {
           dateRanges: [{ startDate: thisStart, endDate: thisEnd }],
           dimensions: [{ name: 'pagePathPlusQueryString' }], metrics: [{ name: 'sessions' }],
           dimensionFilter: { filter: { fieldName: 'pagePathPlusQueryString', stringFilter: { matchType: 'EXACT', value: '/member/join.html?from=topbar' } } },
         });
         const _tb = _tj.rows && _tj.rows[0] ? +_tj.rows[0].metricValues[0].value : 0;
         if (_tb) {
-          const _sj = await ga4Fetch(_tk, { dateRanges: [{ startDate: thisStart, endDate: thisEnd }], dimensions: [{ name: 'date' }], metrics: [{ name: 'sessions' }], limit: 14 });
+          const _sj = await ga4FetchIt(_tk, { dateRanges: [{ startDate: thisStart, endDate: thisEnd }], dimensions: [{ name: 'date' }], metrics: [{ name: 'sessions' }], limit: 14 });
           const _ts = (_sj.rows || []).reduce((t, x) => t + +x.metricValues[0].value, 0);
           if (_ts) _rows.push([_label, thisStart, thisEnd, '띠배너클릭률', '회원가입 유도', +(_tb / _ts * 100).toFixed(2), _ts, `띠배너 세션 ${_tb}`, '']);
         }
@@ -5037,7 +5084,7 @@ module.exports = {
   getCafe24SalesByProduct,
   PRODUCT_NAME,
   getCafe24DailyOrders,
-  getKamasotDaily, loadCafe24FromDrive, KAMASOT_TOKEN_DRIVE_FILE_ID,
+  getKamasotDaily, getKamasotRange, loadCafe24FromDrive, KAMASOT_TOKEN_DRIVE_FILE_ID,
   getCafe24Reviews,
   getRepurchaseStats,
   getCafe24CustomerSegments,
