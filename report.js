@@ -507,6 +507,42 @@ async function getKamasotRange(startDate, endDate) {
   } catch (e) { console.warn('[카마솥] 매출 조회 오류:', e.message); return null; }
 }
 
+// ── 카마솥 공구 안·밖 나누기 (T544 줄인 판 ③ · 2026-12-08) ─────────────
+// 카마솥 우리 홈페이지에서 파는 공구 전용 상품 — 다른 공구는 판매자 채널에서 팔고 발주서로 온다(여기 안 셈).
+//   새 홈페이지 공구가 생기면 한 줄 · italy-jungmiso/cx-data/gongu/config.json 의 home.product_no 와 같게
+const KM_GONGU_HOME = [
+  { no: '20', who: '르미뇽살림', start: '2026-10-23', end: '2026-10-28' },
+  { no: '28', who: '더리테이블', start: '2026-12-04', end: '2026-12-08' },
+];
+// 기간 안 카마솥 주문(취소 뺌)을 날짜별 공구·공구 밖으로 → { 'YYYY-MM-DD': { gongu:[건,원], out:[건,원], who:Set } } · 실패 = null
+async function getKamasotGonguSplit(startDate, endDate) {
+  try {
+    let tok = tryReadJson('G:/공유 드라이브/4. 이태리정미소-자동화/tokens/kamasot.token.json');
+    if (!tok || !tok.access_token) tok = await loadCafe24FromDrive(KAMASOT_TOKEN_DRIVE_FILE_ID, 'kamasot.token.json');
+    if (!tok || !tok.access_token) return null;
+    const mall = tok.mall_id || 'kamasot92';
+    const all = [];
+    for (let offset = 0; offset <= 3000; offset += 100) {
+      const data = await fetchJson(`https://${mall}.cafe24api.com/api/v2/admin/orders?start_date=${startDate}&end_date=${endDate}&limit=100&offset=${offset}&embed=items`,
+        { 'Authorization': `Bearer ${tok.access_token}` });
+      if (!data || !Array.isArray(data.orders)) { if (offset === 0) return null; break; }
+      all.push(...data.orders);
+      if (data.orders.length < 100) break;
+    }
+    const nos = new Map(KM_GONGU_HOME.map(g => [g.no, g.who]));
+    const byDay = {};
+    all.filter(o => o.canceled === 'F').forEach(o => {
+      const d = String(o.order_date || '').slice(0, 10);
+      const c = (byDay[d] = byDay[d] || { gongu: [0, 0], out: [0, 0], who: new Set() });
+      const hit = (o.items || []).find(it => nos.has(String(it.product_no)));
+      const k = hit ? 'gongu' : 'out';
+      c[k][0]++; c[k][1] += cafe24OrderRevenue(o);
+      if (hit) c.who.add(nos.get(String(hit.product_no)));
+    });
+    return byDay;
+  } catch (e) { console.warn('[카마솥 공구 나누기] 오류:', e.message); return null; }
+}
+
 // 게스트 전화번호 추출 (게스트→회원 매칭 키). ★top-level buyer_cellular/buyer_phone은 항상 빈값 —
 // embed=buyer의 buyer.phone/cellphone에 실번호가 옴(마스킹 X, 2026-06-17 실주문 검증). 회원은 member_id로 매칭.
 function guestTel(o) {
@@ -3400,6 +3436,7 @@ const DRY_RUN = process.env.DRY_RUN === '1';
 //   "하루 1회" 전제인 쓰기(경고 에이징·오늘 액션·디자인 사례집)는 전부 건너뛴다.
 //   ⚠️7/13에 디자인 사례집만 같은 병으로 따로 고쳤었다 — 근본(일간 전체 스킵)을 이제 고치는 것.
 let SNAPSHOT_ONLY = false;
+let SHORT_ON_SNAPSHOT = false;   // 월요일 주간 모드에서도 줄인 판(T544)만은 보내기
 function sendTelegram(text, replyMarkup) {
   if (SNAPSHOT_ONLY) { console.log('[snapshot-only] 개인 DM 발송 생략'); return Promise.resolve({ ok: true, skipped: true }); }
   if (DRY_RUN) { console.log('\n[DRY_RUN][개인 DM]\n' + text.replace(/<[^>]+>/g, '') + '\n'); return Promise.resolve({ ok: true, dry: true }); }
@@ -3438,6 +3475,105 @@ async function sendTelegramChunked(text, group, replyMarkup) {
     last = await send(chunks[i], i === chunks.length - 1 ? replyMarkup : undefined);
   }
   return last;
+}
+
+// ── ✂️ CX 일간 줄인 판 (T544 · 2026-12-08 은우 「이 세 가지로 다시」 → 모양 OK) ─────────
+//   자비스 DM 으로만(단톡 X · 단톡엔 은우가 보고 괜찮은 것만) · 모양 = italy-jungmiso/cx-data/t433/CX일간_줄인판_모양.txt
+//   맨 위 두 몰 매출 → ① 이태리 방문 100번당 구매 vs 지난 7일 → ② 광고 도착 상품 페이지별 매출 → ③ 카마솥 공구 밖 매출
+//   잰 숫자만 · 영어 지표 이름 없이. ① 은 어제와 지난 7일을 한 번에 같은 기준(GA4 카마솥 주소 뺌 · 카페24 취소 뺀 주문)으로 잰다
+//   — 3창 예시(12/7 방문 1,651)는 카마솥 방문이 섞인 GA4 값이라 이 판 숫자와 다르다.
+const AD_PLAIN = { '128': '구글 신규 35~54세 광고', '129': '구글 다시 보기 광고', '83': '메타 본진 광고', '84': '메타 본진 광고', '127': '메타 테스트 광고', '88': '구글 0723 광고', '106': '구글 피맥스 광고', '124': '틱톡 광고' };
+function ymdAdd(ymd, n) { const d = new Date(ymd + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+// 이태리 카페24 주문(취소 뺌) 날짜별 건수 · 실패 = null
+async function getCafe24ValidCountByDay(startDate, endDate) {
+  const by = {};
+  for (let offset = 0; offset <= 5000; offset += 100) {
+    const data = await fetchJson(`${CAFE24_BASE}orders?start_date=${startDate}&end_date=${endDate}&limit=100&offset=${offset}`,
+      { 'Authorization': `Bearer ${CAFE24_ACCESS_TOKEN}`, 'X-Cafe24-Api-Version': CAFE24_API_VERSION });
+    if (!data || !Array.isArray(data.orders)) { if (offset === 0) return null; break; }
+    data.orders.filter(o => o.canceled === 'F').forEach(o => { const d = String(o.order_date || '').slice(0, 10); by[d] = (by[d] || 0) + 1; });
+    if (data.orders.length < 100) break;
+  }
+  return by;
+}
+async function buildCxShortReport({ today, dailyOrders, cafe24 }) {
+  if (!dailyOrders) return null;
+  const man = a => a >= 10000 ? (Math.round(a / 1000) / 10).toFixed(1).replace(/\.0$/, '') + '만' : Math.round(a).toLocaleString('ko-KR') + '원';
+  const won = a => man(a).replace(/만$/, '만원');   // 줄 맨 앞 큰 숫자용(「187.4만원」 · 「0원」)
+  const md = ymd => `${+ymd.slice(5, 7)}/${+ymd.slice(8, 10)}`;
+  const WD = ['일', '월', '화', '수', '목', '금', '토'];
+  const runDay = ymdAdd(today, 1);
+  const out = [];
+
+  // ③ 재료를 먼저(맨 위 카마솥 매출도 같은 값으로) — 어제 포함 15일
+  const km15s = ymdAdd(today, -14);
+  const km = await getKamasotGonguSplit(km15s, today);
+  const kmY = km ? (km[today] || { gongu: [0, 0], out: [0, 0], who: new Set() }) : null;
+  const kmYAmt = kmY ? kmY.gongu[1] + kmY.out[1] : null;
+
+  const itAmt = dailyOrders.revenue || 0;
+  out.push(kmYAmt != null
+    ? `📊 어제 ${md(today)}(${WD[new Date(today + 'T00:00:00Z').getUTCDay()]}) · 두 몰 ${won(itAmt + kmYAmt)} (이태리 ${man(itAmt)} · 카마솥 ${man(kmYAmt)})`
+    : `📊 어제 ${md(today)}(${WD[new Date(today + 'T00:00:00Z').getUTCDay()]}) · 이태리 ${won(itAmt)} (카마솥 조회 실패)`);
+
+  // ① 방문 100번당 구매
+  try {
+    const s7 = ymdAdd(today, -7), e7 = ymdAdd(today, -1);
+    const token = await getGA4Token();
+    const [g, ords] = await Promise.all([
+      ga4Fetch(token, ga4Host({ dateRanges: [{ startDate: s7, endDate: today }], metrics: [{ name: 'sessions' }], dimensions: [{ name: 'date' }] }, GA4_HOST_NOT_KM)),
+      getCafe24ValidCountByDay(s7, today),
+    ]);
+    const sess = {};
+    ((g && g.rows) || []).forEach(r => { const v = r.dimensionValues[0].value; sess[`${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6, 8)}`] = parseInt(r.metricValues[0].value); });
+    const yS = sess[today] || 0, yO = ords ? (ords[today] || 0) : null;
+    let sS = 0, sO = 0, nDay = 0;
+    for (let d = s7; d <= e7; d = ymdAdd(d, 1)) { if (sess[d] > 0 && ords) { sS += sess[d]; sO += ords[d] || 0; nDay++; } }
+    if (yS > 0 && yO != null && sS > 0) {
+      const yR = yO / yS * 100, aR = sO / sS * 100;
+      const dp = aR > 0 ? (yR - aR) / aR * 100 : 0;
+      const cmp = Math.abs(dp) < 5 ? `${aR.toFixed(1)}번과 비슷` : `${aR.toFixed(1)}번보다 약 ${Math.round(Math.abs(dp) / 5) * 5}% ${dp > 0 ? '많음' : '적음'}`;
+      out.push('', `① 이태리 방문 100번당 구매 ${yR.toFixed(1)}번 · 지난 7일 평균 ${cmp}`,
+        `   방문 ${yS.toLocaleString()}번 · 주문 ${yO}건 (지난 7일 = ${md(s7)}~${md(e7)}${nDay < 7 ? ` 중 기록 있는 ${nDay}일` : ''} · 방문 ${sS.toLocaleString()} · 주문 ${sO})`);
+    } else out.push('', '① 이태리 방문 100번당 구매 — 오늘 조회 실패');
+  } catch (e) { console.error('[줄인 판 ①]', e.message); out.push('', '① 이태리 방문 100번당 구매 — 오늘 조회 실패'); }
+
+  // ② 광고 도착 상품 페이지별 매출 (상품값 · 배송비 뺌)
+  if (cafe24 && cafe24.byProduct) {
+    const all = Object.values(cafe24.byProduct).filter(v => v.count > 0);
+    const tot = all.reduce((s, p) => s + p.amount, 0);
+    const label = id => AD_PLAIN[id] || (/확인 중/.test(PRODUCT_NAME[id] || '') ? '어느 광고인지 모르는 광고 페이지' : (PRODUCT_NAME[id] || '').replace(/ 광고 \(/, ' ').replace(/\)$/, ''));
+    const ads = all.filter(p => { const n = PRODUCT_NAME[String(p.productNo)] || ''; return /광고/.test(n) && !/공구/.test(n); })
+      .sort((a, b) => b.amount - a.amount);
+    const org = all.find(p => String(p.productNo) === '27');
+    const lines = ads.map(p => `   ${label(String(p.productNo))}(${p.productNo}번) ${man(p.amount)} · ${tot > 0 ? Math.round(p.amount / tot * 100) : 0}%`);
+    if (org) lines.push(`   광고 아닌 손님(27번) ${man(org.amount)}`);
+    out.push('', '② 어디서 온 손님이 샀나 (이태리 · 광고가 보내는 상품 페이지 기준)', ...(lines.length ? lines : ['   광고 상품 페이지 매출 없음']));
+  }
+
+  // ③ 카마솥 공구 밖 매출
+  if (km) {
+    const d3 = ymdAdd(today, -2);
+    let o3 = [0, 0], o15 = [0, 0];
+    for (let d = km15s; d <= today; d = ymdAdd(d, 1)) { const c = km[d]; if (!c) continue; o15[0] += c.out[0]; o15[1] += c.out[1]; if (d >= d3) { o3[0] += c.out[0]; o3[1] += c.out[1]; } }
+    out.push('', `③ 카마솥 공구 밖 매출 어제 ${won(kmY.out[1])} · 최근 3일(${md(d3)}~${md(today)}) ${o3[0]}건${o3[0] ? ' ' + man(o3[1]) : ''}`);
+    const bits = [];
+    if (kmY.gongu[1] > 0) {
+      const who = [...kmY.who].join('·');
+      const g = KM_GONGU_HOME.find(x => kmY.who.has(x.who));
+      const per = g ? `(${md(g.start)}~${md(g.end)})` : '';
+      bits.push(kmY.out[1] > 0 ? `어제 카마솥 ${man(kmYAmt)} 중 ${who} 공구 ${man(kmY.gongu[1])}${per}` : `어제 카마솥 ${man(kmYAmt)}은 전부 ${who} 공구${per}`);
+    }
+    bits.push(`공구 밖은 ${md(km15s)}~${md(today)} 15일 동안 ${o15[0]}건 ${man(o15[1])}`);
+    const live = KM_GONGU_HOME.find(x => x.start <= runDay && runDay <= x.end) || KM_GONGU_HOME.find(x => x.end === today);
+    if (live) bits.push(live.end === runDay ? `${live.who} 공구 오늘 끝` : live.end === today ? `${live.who} 공구 어제 끝` : `${live.who} 공구 ${md(live.end)}까지`);
+    out.push('   ' + bits.join(' · '));
+  } else out.push('', '③ 카마솥 공구 밖 매출 — 오늘 조회 실패');
+
+  out.push('', '(기준) 매출 = 할인 뺀 실제 받은 돈 · 취소 뺌 · 입금 전 무통장 포함 → 버팀 9시 매출 글과 조금 다를 수 있음',
+    '(기준) ① 방문 = GA4 하루 방문(카마솥 주소 뺌) · 주문 = 카페24 취소 뺀 주문 · 어제와 지난 7일을 오늘 아침 같은 때 같이 잼',
+    '(기준) ② 상품 번호 = 광고가 보내는 상품 페이지 · 상품값 기준(배송비 뺌)');
+  return out.join('\n');
 }
 
 // ── 일간 리포트 ────────────────────────────────────────
@@ -4018,6 +4154,20 @@ ${productSalesOnly}${activeFunnelSection}${promoScheduleSection}${wrapupSection}
     console.log('일간 발송 완료 ✅');
   } else {
     console.error('발송 실패 ❌:', JSON.stringify(groupResult));
+  }
+
+  // ✂️ CX 일간 줄인 판 (T544) — 자비스 DM 「🔒 내부용」으로만(단톡 X). 본 일간 발송이 실패해도 따로 나간다.
+  //   월요일은 주간 모드가 일간을 snapshot-only 로 돌려 다른 DM 이 다 꺼지지만, 줄인 판(일요일치)은 매일 받기로 해서 이것만 보낸다.
+  //   수동 백필(mode=snapshot_only)에선 안 보냄.
+  if (!SNAPSHOT_ONLY || SHORT_ON_SNAPSHOT) {
+    try {
+      const shortMsg = await buildCxShortReport({ today, dailyOrders, cafe24 });
+      if (shortMsg) {
+        const _so = SNAPSHOT_ONLY; SNAPSHOT_ONLY = false;
+        try { const r = await sendTelegramChunked(`🔒 <b>내부용</b> · 줄인 판\n${shortMsg}`, false); console.log('[줄인 판] 발송:', r && r.ok ? 'ok' : JSON.stringify(r).slice(0, 200)); }
+        finally { SNAPSHOT_ONLY = _so; }
+      } else console.log('[줄인 판] 이태리 주문 조회 실패 → 생략');
+    } catch (e) { console.error('[줄인 판] 실패:', e.message); }
   }
 
   // 📊 일별 스냅샷 저장 (Before/After 측정 + 7일 이동평균 baseline용)
@@ -5036,11 +5186,11 @@ async function main() {
     //   주간 모드가 일간을 통째 대체해 일별 스냅샷·GA4 외부결제 push가 매주 일요일치만 빠졌다.
     //   발송은 전부 끈 채(dailyReport 안의 sendTelegram이 no-op) 데이터 수집·적재만 한 번 더 돈다.
     try {
-      SNAPSHOT_ONLY = true;
+      SNAPSHOT_ONLY = true; SHORT_ON_SNAPSHOT = true;
       await dailyReport();
       console.log('[snapshot-only] 일요일 스냅샷·GA4 push 적재 완료');
     } catch (e) { console.error('[snapshot-only] 실패:', e.message); }
-    finally { SNAPSHOT_ONLY = false; }
+    finally { SNAPSHOT_ONLY = false; SHORT_ON_SNAPSHOT = false; }
   }
   else if (mode === 'snapshot_only') {
     // 수동 백필용: 발송 없이 어제치 스냅샷·GA4 push만 (워크플로우 dispatch mode=snapshot_only)
@@ -5102,6 +5252,7 @@ module.exports = {
   PRODUCT_NAME,
   getCafe24DailyOrders,
   getKamasotDaily, getKamasotRange, loadCafe24FromDrive, KAMASOT_TOKEN_DRIVE_FILE_ID,
+  getKamasotGonguSplit, buildCxShortReport,
   getCafe24Reviews,
   getRepurchaseStats,
   getCafe24CustomerSegments,
