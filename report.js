@@ -244,7 +244,9 @@ const ga4Config = {
 // 2순위(fallback): 기존 Secret 기반 refresh API 호출.
 // → refresh_token 회전 시 Secret이 옛 거가 되어 깨지는 문제 영구 해결.
 // Drive 파일 객체 통째로 가져옴 (access_token + refresh_token 둘 다)
-async function loadCafe24FromDrive(fileIdOverride) {
+// byName(12/8 3창): 파일 번호가 404 면 같은 이름 파일(가장 최근 고친 것)을 찾아 읽는다 — 카마솥 토큰 파일이 10/3 새로 만들어져
+//   번호가 바뀐 뒤 12/8까지 클라우드 보고의 카마솥 매출이 「카페24 조회 실패」로 조용히 빠져 있었다(오류 글도 없음).
+async function loadCafe24FromDrive(fileIdOverride, byName) {
   const fileId = fileIdOverride || process.env.CAFE24_TOKEN_DRIVE_FILE_ID;
   if (!fileId) return null;
   if (!ga4Config.client_id || !ga4Config.refresh_token) return null;
@@ -256,10 +258,19 @@ async function loadCafe24FromDrive(fileIdOverride) {
     });
     const accessToken = tokenRes.access_token;
     if (!accessToken) return null;
-    const fileBody = await new Promise((resolve, reject) => {
-      https.get({ hostname: 'www.googleapis.com', path: `/drive/v3/files/${fileId}?alt=media&supportsAllDrives=true`, headers: { 'Authorization': 'Bearer ' + accessToken } }, (r) => { let d = ''; r.on('data', c => d += c); r.on('end', () => resolve(d)); }).on('error', reject);
+    const gget = (p) => new Promise((resolve, reject) => {
+      https.get({ hostname: 'www.googleapis.com', path: p, headers: { 'Authorization': 'Bearer ' + accessToken } }, (r) => { let d = ''; r.on('data', c => d += c); r.on('end', () => resolve(d)); }).on('error', reject);
     });
-    return JSON.parse(fileBody);
+    const j = JSON.parse(await gget(`/drive/v3/files/${fileId}?alt=media&supportsAllDrives=true`));
+    if (j && j.access_token) return j;
+    if (!byName) return j;
+    console.warn(`[카페24] Drive 파일 ${fileId.slice(0, 6)}… 못 읽음(${j && j.error ? j.error.code : '토큰 없음'}) → 이름 「${byName}」으로 찾음`);
+    const q = encodeURIComponent(`name='${byName}' and trashed=false`);
+    const list = JSON.parse(await gget(`/drive/v3/files?q=${q}&corpora=allDrives&includeItemsFromAllDrives=true&supportsAllDrives=true&orderBy=modifiedTime%20desc&fields=files(id)&pageSize=5`));
+    const f = list && list.files && list.files[0];
+    if (!f) { console.warn(`[카페24] 이름 「${byName}」 파일 없음`); return null; }
+    console.warn(`[카페24] 새 파일 번호 ${f.id} — report.js 기본값도 바꿔 둘 것`);
+    return JSON.parse(await gget(`/drive/v3/files/${f.id}?alt=media&supportsAllDrives=true`));
   } catch (e) { console.error('[카페24] Drive 읽기 오류:', e.message); return null; }
 }
 
@@ -472,14 +483,14 @@ function cafe24OrderRevenue(o) {
 // 토큰 = 버팀이 공유 드라이브에 30분마다 올리는 kamasot.token.json(9/25~). ★읽기만 한다 — 우리 쪽에서 갱신하면
 //   refresh_token 이 회전해 그쪽 자동화가 멈춘다(이태리 토큰과 같은 규칙). 토큰이 안 먹으면 조용히 빠진다(보고는 그대로).
 // 로컬 = 마운트된 G: 파일 · 클라우드 = Drive API(파일 번호는 비밀이 아님 — 읽으려면 구글 인증이 필요).
-const KAMASOT_TOKEN_DRIVE_FILE_ID = process.env.KAMASOT_TOKEN_DRIVE_FILE_ID || '1rYO1lJ965zNUzHBjI8KUaf88TgzTndwC';
+const KAMASOT_TOKEN_DRIVE_FILE_ID = process.env.KAMASOT_TOKEN_DRIVE_FILE_ID || '1U0kCjg1qlOrhEkPXEHCZLKSyFIePuTcR'; // 12/8: 10/3 새 파일(옛 1rYO1l… = 404)
 // ★12/7 T540: 기간으로 넓힘(주간 보고 카마솥 칸) · 일간은 getKamasotDaily 가 하루로 부른다
 async function getKamasotDaily(date) { return getKamasotRange(date, date); }
 async function getKamasotRange(startDate, endDate) {
   endDate = endDate || startDate;
   try {
     let tok = tryReadJson('G:/공유 드라이브/4. 이태리정미소-자동화/tokens/kamasot.token.json');
-    if (!tok || !tok.access_token) tok = await loadCafe24FromDrive(KAMASOT_TOKEN_DRIVE_FILE_ID);
+    if (!tok || !tok.access_token) tok = await loadCafe24FromDrive(KAMASOT_TOKEN_DRIVE_FILE_ID, 'kamasot.token.json');
     if (!tok || !tok.access_token) return null;
     const mall = tok.mall_id || 'kamasot92';
     const all = [];
