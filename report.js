@@ -226,6 +226,9 @@ const CLAUDE_MODEL       = (process.env.CLAUDE_MODEL      || _cl.model          
 const CLARITY_PROJECT_ID = 'vzm43te29q';
 const clarityToken       = (process.env.CLARITY_TOKEN     || _cla).trim();
 const GROUP_CHAT_ID      = (process.env.TG_GROUP_CHAT_ID  || _tg.group_chat_id   || '').toString().trim();
+// 2026-12-08 은우 「CX 일간 데이터는 단톡에서 빼고 우리 내부용으로 · 적절한지 판단 후에 단톡에」 → 일간 본문은 은우 개인 DM(자비스봇)으로만.
+//   단톡엔 사람이 줄인 판을 따로 올린다(jarvis draft). 다시 단톡으로 = 시크릿 CX_DAILY_TO_GROUP=1. 주간(월)도 같이(은우 「주간도 같이 빼고」) · 회의록 요약은 그대로 단톡.
+const DAILY_TO_GROUP     = (process.env.CX_DAILY_TO_GROUP || '').trim() === '1';
 // REMINDERS_PATH 제거 — 리마인드는 GAS Google Sheets에서 관리
 const APPS_SCRIPT_URL    = process.env.APPS_SCRIPT_URL || 'https://script.google.com/macros/s/AKfycby_4WNcHLvcgCUIb3qhRi-h9_qApHSLXwCQa3_Qmw4xDNbdaZvPVeshmlGPg661KMRG/exec';
 const ga4Config = {
@@ -3987,7 +3990,8 @@ ${productSalesOnly}${activeFunnelSection}${promoScheduleSection}${wrapupSection}
     await postToAppsScript({ action: 'set_cx_today_actions', actions: dmActions }, APPS_SCRIPT_URL).catch(() => {});
   }
 
-  const groupResult = await sendTelegramGroup(msgToSend);
+  const groupResult = DAILY_TO_GROUP ? await sendTelegramGroup(msgToSend)
+    : (await sendTelegramChunked(`🔒 <b>내부용</b> · 단톡엔 안 나감 — 보고 괜찮은 것만 줄인 판으로 단톡에\n\n${msgToSend}`, false)) || { ok: false };
   if (groupResult.ok) {
     // 🤖 CX 판단은 단톡방 본문(analysisSection)에. DM=은우 전용 분석+액션버튼.
     if (cxManagerSection || actionSection || healthSectionDM || gonguLine) await sendTelegram(personalMsg, actionKeyboard);
@@ -4960,10 +4964,12 @@ ${kmBlock}${dramaLine}
   } catch (e) { console.error('[CX 후보/비고 적재]', e.message); }
 
   // 매주 월요일 송마망 단톡방으로 — 저번주 CX 리포트 + 분석→액션 2개 다 (2026-06-08 DM→단톡방 변경)
-  const r1 = await sendTelegramChunked(weeklyMsg, true);
-  if (claudeMsg) await sendTelegramChunked(claudeMsg, true);
+  //   12/8 은우 「주간도 같이 빼고」 → 주간도 은우 DM 으로만(내부용) · 다시 단톡 = 시크릿 CX_DAILY_TO_GROUP=1
+  const wkHead = DAILY_TO_GROUP ? '' : '🔒 <b>내부용</b> · 단톡엔 안 나감 — 보고 괜찮은 것만 줄인 판으로 단톡에\n\n';
+  const r1 = await sendTelegramChunked(wkHead + weeklyMsg, DAILY_TO_GROUP);
+  if (claudeMsg) await sendTelegramChunked(claudeMsg, DAILY_TO_GROUP);
   if (r1 && r1.ok) {
-    console.log('주간 발송 완료 ✅ (단톡방)');
+    console.log(`주간 발송 완료 ✅ (${DAILY_TO_GROUP ? '단톡방' : '은우 DM'})`);
   } else {
     console.error('발송 실패 ❌:', JSON.stringify(r1));
   }

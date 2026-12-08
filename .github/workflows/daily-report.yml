@@ -38,6 +38,8 @@ jobs:
         run: node report.js ${{ inputs.mode }}
         env:
           APPS_SCRIPT_URL: ${{ secrets.APPS_SCRIPT_URL }}
+          # 12/8 CX 일간 본문은 은우 DM 으로만(내부용) · 다시 단톡으로 = 시크릿 CX_DAILY_TO_GROUP 에 1
+          CX_DAILY_TO_GROUP: ${{ secrets.CX_DAILY_TO_GROUP }}
           CAFE24_CLIENT_SECRET: ${{ secrets.CAFE24_CLIENT_SECRET }}
           CAFE24_TOKEN_DRIVE_FILE_ID: ${{ secrets.CAFE24_TOKEN_DRIVE_FILE_ID }}
           META_ACCESS_TOKEN:    ${{ secrets.META_ACCESS_TOKEN }}
