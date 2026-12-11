@@ -3259,7 +3259,7 @@ ${facts}
 [데이터 신호 (어제)]
 ${signals}
 
-[콕핏 — 은우 현황 (ONE THING·진행중 개입·나중에)]
+[콕핏 — 은우 현황 (진행중 개입·나중에)]
 ${cockpitText || '(없음)'}
 
 [은우 작업 (24h)]
@@ -4084,7 +4084,7 @@ ${productSalesOnly}${activeFunnelSection}${promoScheduleSection}${wrapupSection}
   // ── CX 관리자 분석 (개인 DM에 추가) ──
   // 콕핏 갱신+읽기 — ①분석 입력(진행중 개입 관련 지표 변화) ②DM 끝 한 줄 (보는 1곳)
   let cockpitText = '';
-  try { const ck = await postToAppsScript({ action: 'refresh_cockpit' }, APPS_SCRIPT_URL); cockpitText = ck?.text || ''; } catch (e) {}
+  try { const ck = await postToAppsScript({ action: 'refresh_cockpit' }, APPS_SCRIPT_URL); cockpitText = (ck?.text || '').replace(/🥇[^\n]*ONE THING\n·[^\n]*(\n|$)/, ''); } catch (e) {}   // ONE THING 두 줄 뺌(12/11 T556 · 은우 「시트로 회의 안 해 · 자동기록되던 것 삭제」)
   const [activities, dailyMessages] = await Promise.all([
     getRecentActivities(24).catch(() => []),
     getDailyMessagesFromSheet(today).catch(() => [])
@@ -4139,7 +4139,7 @@ ${productSalesOnly}${activeFunnelSection}${promoScheduleSection}${wrapupSection}
   //   기한 목록(pending)이 그쪽 로컬 상태파일에 있어서. 여기(클라우드)선 못 읽는다.
 
   // 개인 DM: CX 관리자 분석(은우 전용) + 오늘 액션(3버튼) + 공구 현황 한 줄 + 데이터 점검 + 콕핏 한 줄
-  const personalMsg = `☀️ <b>CX 데일리</b> (${today})${cxManagerSection}${actionSection}${gonguLine}${healthSectionDM}${cockpitLine}`;
+  const personalMsg = `☀️ <b>CX 데일리</b> (${today})${cxManagerSection}${actionSection}${gonguLine}${healthSectionDM}`;   // 끝 「📍 콕핏 🥇 … · 📌 진행중」 줄 뺌(12/11 T556)
   // 액션 목록을 GAS에 저장 → 버튼 콜백(cxa:T/L/P:N)이 인덱스로 조회
   if (!DRY_RUN && !SNAPSHOT_ONLY && dmActions.length) {   // snapshot-only: DM이 안 나가니 버튼용 액션 저장도 skip
     await postToAppsScript({ action: 'set_cx_today_actions', actions: dmActions }, APPS_SCRIPT_URL).catch(() => {});
