@@ -468,6 +468,13 @@ async function getSheetsTasks() {
   } catch(e) { console.error('Sheets 오류:', e.message); return null; }
 }
 
+// ── 결제 실험 주문 빼기 (12/11 3창 T540) ──
+// italy-jungmiso/tools/test_order_daily.js 가 평일 10:20·16:10 두 몰에 무통장 주문을 넣고 바로 취소한다(주문자·받는 분 = 「송마망테스트」).
+//   그대로 세면 일간 🍳 줄에 「(취소 2)」, 이태리 주문·취소 수에 하루 2건씩 섞였다(12/8~12/10 실측 · 두 몰 6건씩 · 모두 취소).
+//   장부(cx-data/test_orders.jsonl)는 로컬 파일이라 깃허브에서 못 읽음 → 주문 줄의 billing_name 으로 가린다.
+const TEST_ORDER_NAME = '송마망테스트';
+const notTestOrder = o => String((o && o.billing_name) || '').trim() !== TEST_ORDER_NAME;
+
 // ── 주문별 실매출 (네이버페이·카카오페이는 payment_amount=0이라 못 씀) ──
 // actual_order_amount.order_price_amount(상품금액) + shipping_fee 가 모든 결제수단에 기록됨.
 // 검증(2026-05-21): canceled=F 합계 = 카페24 대시보드 매출 2,043,300원과 정확히 일치.
@@ -499,7 +506,7 @@ async function getKamasotRange(startDate, endDate) {
       const data = await fetchJson(`https://${mall}.cafe24api.com/api/v2/admin/orders?start_date=${startDate}&end_date=${endDate}&limit=100&offset=${offset}`,
         { 'Authorization': `Bearer ${tok.access_token}` });
       if (!data || !Array.isArray(data.orders)) { if (offset === 0) { console.warn('[카마솥] 주문 조회 실패 — 토큰·권한 확인 필요'); return null; } break; }
-      all.push(...data.orders);
+      all.push(...data.orders.filter(notTestOrder));   // 결제 실험 주문 뺌(12/11 T540)
       if (data.orders.length < 100) break;
     }
     const valid = all.filter(o => o.canceled === 'F');
@@ -531,7 +538,7 @@ async function getKamasotGonguSplit(startDate, endDate) {
     }
     const nos = new Map(KM_GONGU_HOME.map(g => [g.no, g.who]));
     const byDay = {};
-    all.filter(o => o.canceled === 'F').forEach(o => {
+    all.filter(o => o.canceled === 'F' && notTestOrder(o)).forEach(o => {
       const d = String(o.order_date || '').slice(0, 10);
       const c = (byDay[d] = byDay[d] || { gongu: [0, 0], out: [0, 0], who: new Set() });
       const hit = (o.items || []).find(it => nos.has(String(it.product_no)));
@@ -679,6 +686,7 @@ async function getCafe24DailyOrders(startDate, endDate) {
       if (data.orders.length < 100) break;
       offset += 100;
     }
+    all = all.filter(notTestOrder);   // 결제 실험 주문 뺌(12/11 T540 · 하루 2건 취소로 섞였음)
     const valid = all.filter(o => o.canceled === 'F');
     const paidCount = all.filter(o => o.paid === 'T').length; // 대시보드 '결제' 기준(취소 포함)
     const revenue = valid.reduce((s, o) => s + cafe24OrderRevenue(o), 0);
