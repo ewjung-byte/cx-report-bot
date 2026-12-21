@@ -1865,6 +1865,7 @@ function handleCallbackQuery(query) {
     label = parts[1] === 'add' ? '채택 ⭐' : '패스 ✕';
     // 12/2 1창 T513: 「⭐ 채택 — 케이스북에 표시됨」 확인 글 안 보냄(카드 단추가 label 로 바뀜) · dr 은 시트 기록용으로 그대로
     if (!dr || !dr.ok) sendTGMessage(chatId, '⚠️ 디자인 사례 처리 실패 — ' + ((dr && dr.error) || parts[2]));   // 누른 순간 뜨는 작은 알림(answerCallbackQuery = label)은 그대로
+    else tgEditMarkup_(chatId, query.message.message_id, { inline_keyboard: [[{ text: parts[1] === 'add' ? '✅ ⭐ 채택함' : '✅ ✕ 패스함', callback_data: 'done' }]] });   // 12/4 T525 은우 「채택 됐다고 말이 안 나오는데」 — T513 주석과 달리 단추 바꾸는 줄이 없었음 → pzc 와 같게 카드 단추를 「✅ 채택함」으로
   } else if (parts[0] === 'pzc') {
     // T294 해외 상품 카드(구글 9시 sendProdCards_) ⭐채택·✕패스 — PC 수신기 pc: 와 같게: 케이스북 키 「🛒상품|키」·링크 칸 = 채택|패스 · 단추를 「✅ ⭐ 채택함」으로
     //   저장 실패면 던짐 → 자비스 수신기(cx_callback)가 「처리가 안 됐어요 — 다시 눌러 주세요」 알림을 띄움
@@ -3382,14 +3383,13 @@ function sendProdCards_(opt) {
       var r = data[i], key = String(r[col.key] || '').trim(), sd = day(r[col.send]);
       if (!key || !/^\d{4}-\d\d-\d\d$/.test(sd) || sd > today || String(r[col.sent] || '').trim()) continue;
       if (!dry && key.charAt(0) === '_') continue;
-      if (Utilities.newBlob('pzc:a:' + key).getBytes().length > 64) { out.push({ key: key, row: i + 1, error: '키가 길어 단추에 안 들어감(64바이트)' }); continue; }
       var o = {}; hd.forEach(function (h, j) { if (h) o[h] = r[j]; });
       var text = prodCardText_(o, today);
-      var kb = { inline_keyboard: [[{ text: '⭐ 채택', callback_data: 'pzc:a:' + key }, { text: '✕ 패스', callback_data: 'pzc:p:' + key }]] };
-      if (dry) { out.push({ key: key, row: i + 1, send: sd, text: text, kb: kb }); continue; }
-      sendTGMessage(EUNWOO_CHAT_ID, text, kb);
+      // 12/21 1창 T606 은우 「(상품 카드도 바로 채택) 그렇게 하자 보고만 해 줘」 → ⭐채택·✕패스 단추 DM 대신 바로 채택(케이스북 🛒상품) · 보고는 월요일 「🗂 지난주 모은 레퍼」 한 통
+      if (dry) { out.push({ key: key, row: i + 1, send: sd, text: text, auto: '채택' }); continue; }
+      var pk = prodCardPick_(key, 'a');
       sh.getRange(i + 1, col.sent + 1).setNumberFormat('@').setValue(Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyy-MM-dd HH:mm'));
-      out.push({ key: key, row: i + 1 });
+      out.push({ key: key, row: i + 1, adopted: !!(pk && pk.ok) });
     }
     if (!dry) SpreadsheetApp.flush();
     return { ok: true, tab: tab, today: today, dry: dry, n: out.length, cards: out };
@@ -3615,20 +3615,11 @@ function sendDesignRow_(sh, data, i) {
     }
     igLine = designIgLine_(ig);
   } catch (e) { Logger.log('[디자인 인스타] ' + e.message); }
-  var msg = '🎨 <b>디자인 사례</b> [' + r[0] + '] · ' + r[2]
-    + '\n\n<b>' + r[3] + '</b>' + (r[4] ? '\n<i>' + r[4] + '</i>' : '')
-    + (r[5] ? '\n\n💡 ' + r[5] : '')
-    + (r[6] ? '\n\n🎯 <b>우리 적용:</b> ' + r[6] : '')
-    + (r[7] ? '\n\n🔗 ' + r[7] : '')
-    + (igLine ? '\n' + igLine : '');
-  var kb = { inline_keyboard: [[
-    { text: '⭐ 채택', callback_data: 'dzc:add:' + r[0] },
-    { text: '✕ 패스', callback_data: 'dzc:pass:' + r[0] }
-  ]] };
-  sendTGMessage(EUNWOO_CHAT_ID, msg, kb);
-  sh.getRange(i + 1, 9).setValue('발송');
+  // 12/21 1창 T606 은우 「디자인 케이스북도 DM으로 오지 말고 그냥 바로 채택해서 들어가는 걸로 나한테 보고만 해」
+  //   → 사례마다 ⭐채택·✕패스 단추 DM(7일 22통) 대신 바로 「채택」 · 보고는 sendNextDesignCase_ 가 한 통으로 · 인스타 찾기(igLine)는 시트 칸 채우기로 그대로
+  sh.getRange(i + 1, 9).setValue('채택');
   sh.getRange(i + 1, 10).setValue(new Date());
-  return { id: r[0], title: r[3] };
+  return { id: r[0], title: r[3], brand: r[2] };
 }
 // 브랜드 prefix('A'/'B'/'D')의 다음 미발송 1개 발송. 발송하면 {id,title}, 없으면 null.
 function sendOneDesignByBrand_(sh, data, prefix) {
@@ -3681,6 +3672,8 @@ function sendNextDesignCase_() {
   // C 상세페이지는 은우가 수동으로 참고하는 칸이라 발송 대상 아님.
   var d = sendOneDesignByBrand_(sh, data, 'D');
   SpreadsheetApp.flush();
+  // 12/21 1창 T606 은우 「레퍼 모으는 건 그냥 한 번에 보고」 → 매일 보고 DM 없음 · 월요일 아침 report.js 「🗂 지난주 모은 레퍼」 한 통에 같이 셈
+  Logger.log('[디자인 사례 바로 채택] ' + [a, b, d].filter(Boolean).map(function (x) { return x.id; }).join(','));
   // ★큐 헬스 경고 (2026-07-23 은우 요청) — 조용한 실패 방지. 예전엔 큐 비면 console.warn만 하고 DM 안 나가
   //   2주 발송 끊겨도 아무도 몰랐음. 이제 브랜드 큐 비거나(❌) ≤1개(⚠️)면 은우 DM으로 알림.
   var cnt = function (pre) { var n = 0; for (var i = 1; i < data.length; i++) { if (String(data[i][0]).charAt(0) === pre && String(data[i][8]).trim() === '미발송') n++; } return n; };

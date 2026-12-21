@@ -1485,16 +1485,30 @@ async function autoRefillDesignCases() {
         const adopted = rows.filter((r) => String(r[8] || '').trim() === '채택');
         const wait = adopted.filter((r) => !apSet.has(normT(r[3])));
         console.log(`[사례집 적용 점검] 채택 ${adopted.length} · 적용 표시 ${apSet.size} · 아직 안 옮김 ${wait.length}`);
-        if (new Date().getDay() === 1 && wait.length) {
-          await sendTelegram([
-            `🎨 <b>채택했는데 아직 우리 페이지에 안 옮긴 사례 ${wait.length}장</b> (월요일 점검)`,
-            '· 오래된 것: ' + wait.slice(0, 5).map((r) => String(r[3] || '').slice(0, 30)).join(' · '),
-            '',
-            '옮긴 카드는 사례집에서 ✓ 를 눌러 주세요 — design-casebook.vercel.app',
-          ].join('\n')).catch(() => {});
-        }
+        // 12/21 1창 T606 은우 「알림 끄기」 — 월요일 「채택했는데 안 옮긴 사례 N장」 DM 끔(사례가 바로 채택돼 매주 의미 없이 늘어남 · 숫자는 위 로그에만)
       }
     } catch (e) { console.warn('[사례집 적용 점검] 실패:', e.message); }
+    // ── 🗂 레퍼 모음 주간 보고 (12/21 1창 T606 은우 「레퍼 모으는 건 그냥 한 번에 보고」) ──
+    //    디자인 사례·해외 상품 카드는 단추 없이 바로 채택되고, 카톡 광고(금 18:30)·인스타는 저절로 쌓인다 → 월요일 아침 한 통으로만 알림.
+    //    세는 곳 = 라이브 케이스북 d_items.json(매일 07:40 casebook_daily 가 구움) · 칸 d(날짜) 가 지난 7일인 것
+    if (new Date(Date.now() + 9 * 3600e3).getUTCDay() === 1) {
+      try {
+        const dj = await fetchJson('https://design-casebook.vercel.app/d_items.json', {});
+        const since = new Date(Date.now() + 9 * 3600e3 - 7 * 864e5).toISOString().slice(0, 10);
+        const c = {};
+        (dj.items || []).forEach((o) => { if (String(o.d || '') >= since) c[o.t] = (c[o.t] || 0) + 1; });
+        const KIND = [['a', '식품 홈'], ['b', '주방 홈'], ['d', '홈페이지'], ['c', '상세'], ['p', '해외 상품'], ['i', '인스타'], ['k', '카톡 광고'], ['u', 'UX'], ['v', '앱 효과'], ['m', '모션']];
+        const parts = KIND.filter(([k]) => c[k]).map(([k, n]) => `${n} ${c[k]}`);
+        const total = parts.length ? Object.values(c).reduce((s, n) => s + n, 0) : 0;
+        await sendTelegram([
+          `🗂 <b>지난주 모은 레퍼 ${total}장</b> (${since.slice(5).replace('-', '/')}~ · 바로 케이스북에 들어감)`,
+          parts.length ? '· ' + parts.join(' · ') : '· 새로 들어온 것 없음',
+          '',
+          '하실 일 없음 · 보기 — design-casebook.vercel.app',
+        ].join('\n')).catch(() => {});
+        console.log(`[레퍼 주간 보고] ${since}~ ${JSON.stringify(c)}`);
+      } catch (e) { console.warn('[레퍼 주간 보고] 실패:', e.message); }
+    }
     return newRows.length;
   } catch (e) { console.error('[디자인 자동보충]', e.message); return 0; }
 }
@@ -2808,13 +2822,9 @@ async function uxDraftFlow() {
   // 개인 DM 자동 발송 (컨펌 없이 바로). 2026-09-09 은우 요청으로 단톡방 → 개인 DM 변경.
   const dmMsg = `📚 <b>UX 사례 — ${escapeHtml(technique)}</b>\n\n${escapeHtml(insight)}`;
   await sendTelegramChunked(dmMsg, false);
-  // 큐레이션 버튼 — 개인 DM에서 바로 채택(케이스북+콕핏 나중에)/패스
-  const uxKb = { inline_keyboard: [[
-    { text: '✓ 케이스북에 추가', callback_data: 'uxc:add:' + date },
-    { text: '✕ 패스', callback_data: 'uxc:pass:' + date },
-  ]] };
-  await sendTelegram('👆 이 UX 사례 큐레이션', uxKb);
-  console.log(`[UX auto-send] ${date} ${dowKR} ${technique} → 개인 DM 직접 발송 + 버튼 + 시트 sent`);
+  // 12/21 1창 T606 은우 「ux 사례는 그냥 내가 읽어보게 채택 버튼 없애고 1개씩 보내는 걸로 하자」
+  //   → 「👆 이 UX 사례 큐레이션」 단추 글(✓ 케이스북에 추가 · ✕ 패스) 안 보냄 · 사례 글은 그대로 1개씩 · 시트 sent 라 케이스북엔 이미 들어감
+  console.log(`[UX auto-send] ${date} ${dowKR} ${technique} → 개인 DM 직접 발송(단추 없음) + 시트 sent`);
 }
 
 async function uxSendFlow() {
