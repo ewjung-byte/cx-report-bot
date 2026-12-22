@@ -4136,6 +4136,9 @@ function lastRowDateStr_(sheet, col) {
 }
 // force=true면 OK여도 결과 발송(수동 테스트). 스케줄(force=false)은 문제 있을 때만 발송(노이즈 X).
 function cxHeartbeat(force) {
+  // 2026-12-22 1창 · 은우 「쓸데없는 보고 다 없애」: 시각 트리거는 첫 인자로 이벤트 묶음을 넘겨서 force 가 참이 됨 → 문제없어도 매일 「헬스체크 OK」 DM.
+  //   수동 시험(run_heartbeat → true)만 OK 를 보내게 진짜 true 일 때만.
+  force = force === true;
   var ss = SpreadsheetApp.openById(PERSONAL_METRICS_SHEET_ID);
   var ymd = function (off) { return Utilities.formatDate(new Date(Date.now() - off * 86400000), 'Asia/Seoul', 'yyyy-MM-dd'); };
   var yday = ymd(1);

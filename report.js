@@ -229,6 +229,10 @@ const GROUP_CHAT_ID      = (process.env.TG_GROUP_CHAT_ID  || _tg.group_chat_id  
 // 2026-12-08 은우 「CX 일간 데이터는 단톡에서 빼고 우리 내부용으로 · 적절한지 판단 후에 단톡에」 → 일간 본문은 은우 개인 DM(자비스봇)으로만.
 //   단톡엔 사람이 줄인 판을 따로 올린다(jarvis draft). 다시 단톡으로 = 시크릿 CX_DAILY_TO_GROUP=1. 주간(월)도 같이(은우 「주간도 같이 빼고」) · 회의록 요약은 그대로 단톡.
 const DAILY_TO_GROUP     = (process.env.CX_DAILY_TO_GROUP || '').trim() === '1';
+// 2026-12-22 1창 · 은우 「쓸데없는 보고 다 없애주고 … 나한테 오는 것들」: 아침 CX DM 3통(🔒 일간 · ☀️ 데일리 · 🔒 줄인 판)과 주간 DM 을 끔.
+//   까닭 = 12/22 실측 74줄 중 은우 할 일로 이어진 줄 2개 · 버팀 「어제 매출」「어제 장사」(09:01·09:31 단톡)와 거의 겹침.
+//   숫자 쌓기(일별 스냅샷 시트)·디자인 사례 넣기는 그대로. 다시 켜기 = 시크릿 CX_DM_ON=1
+const CX_DM_OFF          = (process.env.CX_DM_ON || '').trim() !== '1';
 // REMINDERS_PATH 제거 — 리마인드는 GAS Google Sheets에서 관리
 const APPS_SCRIPT_URL    = process.env.APPS_SCRIPT_URL || 'https://script.google.com/macros/s/AKfycby_4WNcHLvcgCUIb3qhRi-h9_qApHSLXwCQa3_Qmw4xDNbdaZvPVeshmlGPg661KMRG/exec';
 const ga4Config = {
@@ -4156,10 +4160,11 @@ ${productSalesOnly}${activeFunnelSection}${promoScheduleSection}${wrapupSection}
   }
 
   const groupResult = DAILY_TO_GROUP ? await sendTelegramGroup(msgToSend)
+    : CX_DM_OFF ? (console.log('[CX 일간] 은우 DM 끔(12/22 CX_DM_OFF) → 안 보냄'), { ok: true, skipped: true })
     : (await sendTelegramChunked(`🔒 <b>내부용</b> · 단톡엔 안 나감 — 보고 괜찮은 것만 줄인 판으로 단톡에\n\n${msgToSend}`, false)) || { ok: false };
   if (groupResult.ok) {
     // 🤖 CX 판단은 단톡방 본문(analysisSection)에. DM=은우 전용 분석+액션버튼.
-    if (cxManagerSection || actionSection || healthSectionDM || gonguLine) await sendTelegram(personalMsg, actionKeyboard);
+    if (!CX_DM_OFF && (cxManagerSection || actionSection || healthSectionDM || gonguLine)) await sendTelegram(personalMsg, actionKeyboard);
     // 🎨 디자인 사례집 — 발송 전 재고 자동보충(미발송<1 브랜드는 Claude 생성·적재) → 매일 1개 개인 DM
     //    snapshot-only: 주간 경로가 이미 발송했으므로 skip(안 하면 월요일에 2개 나감)
     //    ★응답을 반드시 찍는다 — 예전엔 `.catch(() => {})` 로 삼키고 로그도 없어서 2026-09-09~21 12일간
@@ -4177,7 +4182,7 @@ ${productSalesOnly}${activeFunnelSection}${promoScheduleSection}${wrapupSection}
   // ✂️ CX 일간 줄인 판 (T544) — 자비스 DM 「🔒 내부용」으로만(단톡 X). 본 일간 발송이 실패해도 따로 나간다.
   //   월요일은 주간 모드가 일간을 snapshot-only 로 돌려 다른 DM 이 다 꺼지지만, 줄인 판(일요일치)은 매일 받기로 해서 이것만 보낸다.
   //   수동 백필(mode=snapshot_only)에선 안 보냄.
-  if (!SNAPSHOT_ONLY || SHORT_ON_SNAPSHOT) {
+  if (!CX_DM_OFF && (!SNAPSHOT_ONLY || SHORT_ON_SNAPSHOT)) {
     try {
       const shortMsg = await buildCxShortReport({ today, dailyOrders, cafe24 });
       if (shortMsg) {
@@ -5145,8 +5150,9 @@ ${kmBlock}${dramaLine}
   // 매주 월요일 송마망 단톡방으로 — 저번주 CX 리포트 + 분석→액션 2개 다 (2026-06-08 DM→단톡방 변경)
   //   12/8 은우 「주간도 같이 빼고」 → 주간도 은우 DM 으로만(내부용) · 다시 단톡 = 시크릿 CX_DAILY_TO_GROUP=1
   const wkHead = DAILY_TO_GROUP ? '' : '🔒 <b>내부용</b> · 단톡엔 안 나감 — 보고 괜찮은 것만 줄인 판으로 단톡에\n\n';
-  const r1 = await sendTelegramChunked(wkHead + weeklyMsg, DAILY_TO_GROUP);
-  if (claudeMsg) await sendTelegramChunked(claudeMsg, DAILY_TO_GROUP);
+  const weeklyOff = !DAILY_TO_GROUP && CX_DM_OFF;   // 12/22 은우 DM 끔 — 단톡으로 다시 켠 때만 나감
+  const r1 = weeklyOff ? (console.log('[CX 주간] 은우 DM 끔(12/22 CX_DM_OFF) → 안 보냄'), { ok: true }) : await sendTelegramChunked(wkHead + weeklyMsg, DAILY_TO_GROUP);
+  if (claudeMsg && !weeklyOff) await sendTelegramChunked(claudeMsg, DAILY_TO_GROUP);
   if (r1 && r1.ok) {
     console.log(`주간 발송 완료 ✅ (${DAILY_TO_GROUP ? '단톡방' : '은우 DM'})`);
   } else {
