@@ -4714,7 +4714,8 @@ async function weeklyReport() {
     const rrows = rev.values || [];
     const ssRow = rrows.find(r => String(r[1] || '').includes('스마트스토어') && String(r[0] || '').includes(pm));
     const filled = ssRow && String(ssRow[6] || '').trim();
-    if (!filled) {
+    // (12/28 은우) 스마트스토어 월매출은 은우 귀속이 아님(브랜드커넥트 개인 계정 성과만) → 입력하라는 DM 끔 · 되돌리기 = false && 빼기
+    if (false && !filled) {
       await sendTelegram(`💰 <b>${pm} 스마트스토어 귀속매출 미입력</b>\n💰시트 스마트스토어 행 G열에 지난달 매출 입력 → 협상카드 자동 반영. (입력 후엔 이 알림 안 옴)`, null);
       console.log('[귀속매출 리마인드]', pm, '미입력 DM');
     } else console.log('[귀속매출]', pm, '입력됨 — 리마인드 skip');
